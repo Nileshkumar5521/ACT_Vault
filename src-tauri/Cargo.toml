@@ -1,0 +1,60 @@
+[package]
+name = "act-vault"
+version = "0.6.0"
+description = "ACT Vault — Secure cross-platform terminal, SFTP, SSH tunnel, macro, browser, and network toolkit"
+authors = ["ACT Vault"]
+edition = "2021"
+
+[lib]
+name = "act_vault_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["unstable"] }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Vault & Cryptography
+rusqlite = { version = "0.32", features = ["bundled"] }
+aes-gcm = "0.10"
+argon2 = "0.5"
+rand = "0.8"
+zeroize = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Local PTY & Terminal
+portable-pty = "0.8"
+serialport = "4"
+
+# Native SSH, SFTP & Tunnels
+russh = { version = "0.64", features = ["aws-lc-rs"] }
+russh-sftp = "4"
+
+# VNC DES Auth
+des = "0.8"
+cipher = "0.4"
+
+# Networking & URLs
+url = "2"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
