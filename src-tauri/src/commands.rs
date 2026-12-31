@@ -452,7 +452,7 @@ pub async fn save_text_file(path: String, content: String) -> AppResult<()> {
     Ok(())
 }
 
-// ─── Private GitHub Release Updater ──────────────────────────────────────────
+// ─── GitHub Release Updater ──────────────────────────────────────────────────
 
 #[tauri::command]
 pub async fn get_app_version() -> AppResult<String> {

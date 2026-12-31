@@ -126,13 +126,12 @@ export default function App() {
     void loadAuth();
   }, []);
 
-  // Quietly check private GitHub release updates after vault unlock when a token is saved
+  // Automatically check public GitHub releases quietly after vault unlock (no token required!)
   useEffect(() => {
     if (!auth?.unlocked) return;
     let cancelled = false;
     void api
-      .hasGithubToken()
-      .then((has) => (has ? api.checkForUpdates() : null))
+      .checkForUpdates()
       .then((res) => {
         if (!cancelled && res) {
           setUpdateInfo(res);
@@ -142,7 +141,7 @@ export default function App() {
         }
       })
       .catch(() => {
-        // Silent background check
+        // Silent background check (offline or no release published yet)
       });
     return () => {
       cancelled = true;
@@ -1462,7 +1461,7 @@ export default function App() {
           )}
         </div>
         <div>
-          v0.7.0 • Tabs: {tabs.length} • Sessions: {sessions.length}
+          v0.7.1 • Tabs: {tabs.length} • Sessions: {sessions.length}
         </div>
       </footer>
 

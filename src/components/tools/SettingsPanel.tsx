@@ -7,7 +7,7 @@ import { useAppStore } from "../../stores/appStore";
 
 export function SettingsPanel() {
   const { auth, theme, setTheme, updateInfo, setUpdateInfo, loadAuth, pushToast } = useAppStore();
-  const [appVersion, setAppVersion] = useState("0.6.0");
+  const [appVersion, setAppVersion] = useState("0.7.1");
   const [hasGhToken, setHasGhToken] = useState(false);
   const [ghTokenInput, setGhTokenInput] = useState("");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -130,50 +130,64 @@ export function SettingsPanel() {
       <div className="bg-vault-panel border border-vault-border rounded-xl p-5 space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="font-semibold text-sm text-slate-100 flex items-center gap-2">
-            <RefreshCw className="w-4 h-4 text-sky-400" /> Software Updates (Private GitHub Repo)
+            <RefreshCw className="w-4 h-4 text-sky-400" /> Software Updates (GitHub Releases)
           </div>
           <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-vault-bg border border-vault-border text-slate-300">
             Current: v{appVersion}
           </span>
         </div>
         <p className="text-slate-400">
-          Checks <span className="font-mono text-slate-300">github.com/Nileshkumar5521/ACT_Vault</span> releases.
-          Because the repo is private, save a read-only GitHub Personal Access Token (Contents: Read-only) — stored encrypted inside your vault.
+          Automatically checks <span className="font-mono text-slate-300">github.com/Nileshkumar5521/ACT_Vault</span> for new releases — <span className="text-emerald-400 font-medium">no token required</span> for public repos.
         </p>
         <div className="flex items-center gap-2 flex-wrap">
-          <input
-            type="password"
-            value={ghTokenInput}
-            onChange={(e) => setGhTokenInput(e.target.value)}
-            placeholder={
-              hasGhToken ? "Token saved (leave blank to keep, or enter new)" : "github_pat_... (read-only)"
-            }
-            className="flex-1 min-w-[220px] bg-vault-bg border border-vault-border rounded-lg px-3 py-2 font-mono outline-none"
-          />
-          <button
-            onClick={() =>
-              void api
-                .saveGithubToken(ghTokenInput)
-                .then(() => {
-                  setHasGhToken(Boolean(ghTokenInput.trim()));
-                  setGhTokenInput("");
-                  pushToast("GitHub token updated (encrypted in vault)", "success");
-                })
-                .catch((err) => pushToast(extractErrorMessage(err), "error"))
-            }
-            className="px-3.5 py-2 rounded-lg border border-vault-border hover:bg-vault-surface text-slate-200 font-medium"
-          >
-            Save Token
-          </button>
           <button
             disabled={checkingUpdate}
             onClick={() => void handleCheckUpdates()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
-            {checkingUpdate ? "Checking..." : "Check Now"}
+            {checkingUpdate ? "Checking..." : "Check for Updates"}
+          </button>
+          <button
+            onClick={() =>
+              void api.openExternalUrl("https://github.com/Nileshkumar5521/ACT_Vault/releases")
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-vault-border hover:bg-vault-surface text-slate-200"
+          >
+            <ExternalLink className="w-3.5 h-3.5" /> Open Releases
           </button>
         </div>
+        <details className="text-[11px] text-slate-400">
+          <summary className="cursor-pointer hover:text-slate-200">
+            Optional: GitHub Token (only needed if repo is private again)
+          </summary>
+          <div className="flex items-center gap-2 flex-wrap mt-2">
+            <input
+              type="password"
+              value={ghTokenInput}
+              onChange={(e) => setGhTokenInput(e.target.value)}
+              placeholder={
+                hasGhToken ? "Token saved (leave blank to keep)" : "github_pat_... (optional)"
+              }
+              className="flex-1 min-w-[200px] bg-vault-bg border border-vault-border rounded-lg px-3 py-1.5 font-mono outline-none"
+            />
+            <button
+              onClick={() =>
+                void api
+                  .saveGithubToken(ghTokenInput)
+                  .then(() => {
+                    setHasGhToken(Boolean(ghTokenInput.trim()));
+                    setGhTokenInput("");
+                    pushToast("Optional GitHub token saved (encrypted)", "success");
+                  })
+                  .catch((err) => pushToast(extractErrorMessage(err), "error"))
+              }
+              className="px-3 py-1.5 rounded-lg border border-vault-border hover:bg-vault-surface text-slate-200"
+            >
+              Save Token
+            </button>
+          </div>
+        </details>
 
         {updateInfo && (
           <div className="bg-vault-bg border border-vault-border rounded-lg p-3 space-y-2">

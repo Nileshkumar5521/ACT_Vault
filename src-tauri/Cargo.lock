@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "act-vault"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2 0.5.3",

@@ -103,7 +103,7 @@ fn run_curl_json(url: &str, token: Option<&str>) -> AppResult<String> {
     }
     if code == 404 {
         return Err(AppError::NotFound(
-            "No published release found (for private repos, save a read-only GitHub token in Settings)".into(),
+            "No published GitHub release found yet (create a release with ACT_Vault_Setup.exe attached on GitHub)".into(),
         ));
     }
     if code < 200 || code >= 300 {

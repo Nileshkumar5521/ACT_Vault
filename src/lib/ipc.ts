@@ -144,7 +144,7 @@ export const api = {
   saveTextFile: (path: string, content: string) =>
     invoke<void>("save_text_file", { path, content }),
 
-  // Updates (Private GitHub Releases)
+  // Updates (GitHub Releases)
   getAppVersion: () => invoke<string>("get_app_version"),
   hasGithubToken: () => invoke<boolean>("has_github_token"),
   saveGithubToken: (token: string) =>
