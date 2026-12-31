@@ -3,6 +3,8 @@ import type {
   AuthStatus,
   BookmarkInput,
   BookmarkItem,
+  BrowserCredInput,
+  BrowserCredItem,
   CredentialInput,
   CredentialItem,
   DiagramInput,
@@ -68,7 +70,11 @@ export const api = {
   listFolders: () => invoke<Folder[]>("list_folders"),
   createFolder: (name: string, parentId?: string | null, color?: string | null) =>
     invoke<Folder>("create_folder", { name, parentId, color }),
+  renameFolder: (id: string, name: string) =>
+    invoke<void>("rename_folder", { id, name }),
   deleteFolder: (id: string) => invoke<void>("delete_folder", { id }),
+  moveSessionToFolder: (sessionId: string, folderId: string | null) =>
+    invoke<void>("move_session_to_folder", { sessionId, folderId }),
   listSessions: () => invoke<SessionItem[]>("list_sessions"),
   upsertSession: (input: SessionInput) =>
     invoke<SessionItem>("upsert_session", { input }),
@@ -363,6 +369,15 @@ export const api = {
     invoke<void>("browser_action", { tabId, action }),
   browserSetZoom: (tabId: string, scaleFactor: number) =>
     invoke<void>("browser_set_zoom", { tabId, scaleFactor }),
+  listBrowserCreds: () => invoke<BrowserCredItem[]>("list_browser_creds"),
+  upsertBrowserCred: (input: BrowserCredInput) =>
+    invoke<BrowserCredItem>("upsert_browser_cred", { input }),
+  deleteBrowserCred: (id: string) =>
+    invoke<void>("delete_browser_cred", { id }),
+  browserAutofillCred: (tabId: string, credId: string) =>
+    invoke<void>("browser_autofill_cred", { tabId, credId }),
+  copyBrowserCredPassword: (credId: string) =>
+    invoke<[string, string]>("copy_browser_cred_password", { credId }),
   browserClose: (tabId: string) => invoke<void>("browser_close", { tabId }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 

@@ -20,10 +20,11 @@ use crate::state::AppState;
 use crate::updater::{self, UpdateCheckResult};
 use crate::vault::crypto::sha256_hex;
 use crate::vault::models::{
-    AuthMode, AuthStatus, BookmarkInput, BookmarkItem, CredentialInput, CredentialItem,
-    DiagramInput, DiagramItem, DnsLookupResult, Folder, HttpCheckResult, LdapConfig, MacroInput,
-    MacroItem, NetworkInterfaceInfo, PingLine, PortScanResult, SessionInput, SessionItem,
-    ShellProfile, SnippetInput, SnippetItem, TunnelInput, TunnelItem,
+    AuthMode, AuthStatus, BookmarkInput, BookmarkItem, BrowserCredInput, BrowserCredItem,
+    CredentialInput, CredentialItem, DiagramInput, DiagramItem, DnsLookupResult, Folder,
+    HttpCheckResult, LdapConfig, MacroInput, MacroItem, NetworkInterfaceInfo, PingLine,
+    PortScanResult, SessionInput, SessionItem, ShellProfile, SnippetInput, SnippetItem,
+    TunnelInput, TunnelItem,
 };
 
 // ─── Auth & Vault Lifecycle ──────────────────────────────────────────────────
@@ -132,6 +133,26 @@ pub async fn create_folder(
 pub async fn delete_folder(state: State<'_, AppState>, id: String) -> AppResult<()> {
     let _ = state.require_dek().await?;
     state.db.delete_folder(&id)
+}
+
+#[tauri::command]
+pub async fn rename_folder(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> AppResult<()> {
+    let _ = state.require_dek().await?;
+    state.db.rename_folder(&id, &name)
+}
+
+#[tauri::command]
+pub async fn move_session_to_folder(
+    state: State<'_, AppState>,
+    session_id: String,
+    folder_id: Option<String>,
+) -> AppResult<()> {
+    let _ = state.require_dek().await?;
+    state.db.move_session_to_folder(&session_id, folder_id)
 }
 
 #[tauri::command]
@@ -1068,6 +1089,52 @@ pub async fn browser_set_zoom(
     scale_factor: f64,
 ) -> AppResult<()> {
     browser::set_zoom(&app, &tab_id, scale_factor)
+}
+
+// ─── Browser Saved Logins (Encrypted Vault Autofill) ─────────────────────────
+
+#[tauri::command]
+pub async fn list_browser_creds(state: State<'_, AppState>) -> AppResult<Vec<BrowserCredItem>> {
+    let _ = state.require_dek().await?;
+    state.db.list_browser_creds()
+}
+
+#[tauri::command]
+pub async fn upsert_browser_cred(
+    state: State<'_, AppState>,
+    input: BrowserCredInput,
+) -> AppResult<BrowserCredItem> {
+    let dek = state.require_dek().await?;
+    state.db.upsert_browser_cred(&dek, input)
+}
+
+#[tauri::command]
+pub async fn delete_browser_cred(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let _ = state.require_dek().await?;
+    state.db.delete_browser_cred(&id)
+}
+
+#[tauri::command]
+pub async fn browser_autofill_cred(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    cred_id: String,
+) -> AppResult<()> {
+    let dek = state.require_dek().await?;
+    let (user, pass) = state.db.get_browser_cred_secret(&dek, &cred_id)?;
+    browser::autofill_login(&app, &tab_id, &user, &pass)
+}
+
+#[tauri::command]
+pub async fn copy_browser_cred_password(
+    state: State<'_, AppState>,
+    cred_id: String,
+) -> AppResult<(String, String)> {
+    let dek = state.require_dek().await?;
+    let (_user, pass) = state.db.get_browser_cred_secret(&dek, &cred_id)?;
+    let hash = sha256_hex(&pass);
+    Ok((pass, hash))
 }
 
 #[tauri::command]

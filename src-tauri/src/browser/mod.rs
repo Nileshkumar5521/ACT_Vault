@@ -103,6 +103,50 @@ pub fn set_zoom(app: &AppHandle, tab_id: &str, scale_factor: f64) -> AppResult<(
     Ok(())
 }
 
+/// Safely autofill username & password inputs inside an isolated child WebView2.
+/// Values are JSON-serialized (never interpolated raw) to prevent JS injection.
+pub fn autofill_login(
+    app: &AppHandle,
+    tab_id: &str,
+    username: &str,
+    password: &str,
+) -> AppResult<()> {
+    let label = sanitize_label(tab_id);
+    let wv = app
+        .get_webview(&label)
+        .ok_or_else(|| AppError::NotFound("Browser tab webview".into()))?;
+    let user_js = serde_json::to_string(username)?;
+    let pass_js = serde_json::to_string(password)?;
+    let script = format!(
+        r#"(function() {{
+          function setVal(el, val) {{
+            if (!el) return;
+            var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+            var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+            if (desc && desc.set) desc.set.call(el, val);
+            else el.value = val;
+            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+          }}
+          var pw = document.querySelector('input[type="password"]:not([disabled])');
+          var user = null;
+          if (pw && pw.form) {{
+            var cands = pw.form.querySelectorAll('input[type="text"], input[type="email"], input:not([type])');
+            for (var i = 0; i < cands.length; i++) {{
+              if (cands[i].offsetParent !== null) {{ user = cands[i]; break; }}
+            }}
+          }}
+          if (!user) {{
+            user = document.querySelector('input[type="email"], input[name*="user" i], input[name*="login" i], input[id*="user" i], input[type="text"]');
+          }}
+          setVal(user, {user_js});
+          setVal(pw, {pass_js});
+        }})();"#
+    );
+    wv.eval(&script)?;
+    Ok(())
+}
+
 pub fn hide_all(app: &AppHandle) {
     for (label, wv) in app.webviews() {
         if label.starts_with("browser-") {

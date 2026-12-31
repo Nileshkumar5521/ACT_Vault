@@ -32,6 +32,10 @@ import {
   ArrowUpCircle,
   Download,
   ExternalLink,
+  Folder,
+  FolderOpen,
+  ChevronRight,
+  ChevronDown,
 } from "lucide-react";
 import { api, extractErrorMessage } from "./lib/ipc";
 import { THEMES, type ThemeId } from "./lib/themes";
@@ -99,6 +103,9 @@ export default function App() {
 
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [draggingSessionId, setDraggingSessionId] = useState<string | null>(null);
+  const [dropFolderTarget, setDropFolderTarget] = useState<string | "root" | null>(null);
 
   const [sidebarTab, setSidebarTab] = useState<SidebarSection>("sessions");
   const [search, setSearch] = useState("");
@@ -761,56 +768,287 @@ export default function App() {
                     </button>
                   ))}
 
-                  {folders.length > 0 && (
-                    <div className="text-[10px] uppercase tracking-wider text-slate-500 px-2 pt-3 pb-0.5">
-                      Folders ({folders.length})
-                    </div>
-                  )}
-
-                  <div className="text-[10px] uppercase tracking-wider text-slate-500 px-2 pt-3 pb-0.5">
-                    Saved Sessions ({filteredSessions.length})
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 px-2 pt-3 pb-0.5 flex items-center justify-between">
+                    <span>Folders & Sessions ({filteredSessions.length})</span>
+                    {draggingSessionId && (
+                      <span className="text-sky-400 normal-case">Drop on folder</span>
+                    )}
                   </div>
-                  {filteredSessions.map((s) => (
-                    <div
-                      key={s.id}
-                      className="group flex items-center gap-1.5 px-2 py-1.5 rounded-lg hover:bg-vault-surface text-xs"
-                    >
-                      <button
-                        onClick={() => void launchSession(s)}
-                        className="flex-1 flex items-center gap-2 text-left min-w-0"
-                      >
-                        {s.favorite && (
-                          <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="truncate text-slate-100 font-medium">{s.name}</div>
-                          <div className="truncate text-[10px] text-slate-500 font-mono">
-                            {s.protocol.toUpperCase()} • {s.host || "local"}
-                          </div>
-                        </div>
-                      </button>
-                      <button
-                        onClick={() => {
-                          setEditingSession(s);
-                          setSessionModalOpen(true);
+
+                  {/* Folder Tree */}
+                  {folders.map((folder) => {
+                    const folderSessions = filteredSessions.filter(
+                      (s) => s.folder_id === folder.id
+                    );
+                    const collapsed = Boolean(collapsedFolders[folder.id]);
+                    const isDrop = dropFolderTarget === folder.id;
+                    return (
+                      <div
+                        key={folder.id}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setDropFolderTarget(folder.id);
                         }}
-                        title="Edit / View Password"
-                        className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-amber-300"
+                        onDragLeave={() => {
+                          if (dropFolderTarget === folder.id) setDropFolderTarget(null);
+                        }}
+                        onDrop={async (e) => {
+                          e.preventDefault();
+                          const sid = e.dataTransfer.getData("text/session-id") || draggingSessionId;
+                          setDropFolderTarget(null);
+                          setDraggingSessionId(null);
+                          if (!sid) return;
+                          await api.moveSessionToFolder(sid, folder.id);
+                          await loadVaultData();
+                          pushToast(`Moved session to "${folder.name}"`, "success");
+                        }}
+                        className={`rounded-lg border transition ${
+                          isDrop
+                            ? "border-sky-400 bg-sky-500/15"
+                            : "border-transparent"
+                        }`}
                       >
-                        <Edit3 className="w-3 h-3" />
-                      </button>
-                      <button
-                        onClick={() => setDeleteTarget(s)}
-                        title="Delete Session"
-                        className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                  ))}
+                        <div className="group flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-vault-surface text-xs">
+                          <button
+                            onClick={() =>
+                              setCollapsedFolders((prev) => ({
+                                ...prev,
+                                [folder.id]: !prev[folder.id],
+                              }))
+                            }
+                            className="flex-1 flex items-center gap-1.5 text-left min-w-0"
+                          >
+                            {collapsed ? (
+                              <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            )}
+                            {collapsed ? (
+                              <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            ) : (
+                              <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            )}
+                            <span className="truncate font-semibold text-slate-200">
+                              {folder.name}
+                            </span>
+                            <span className="text-[10px] text-slate-500 ml-auto shrink-0">
+                              {folderSessions.length}
+                            </span>
+                          </button>
+                          <button
+                            onClick={async () => {
+                              const next = window.prompt("Rename folder:", folder.name);
+                              if (!next?.trim() || next.trim() === folder.name) return;
+                              await api.renameFolder(folder.id, next.trim());
+                              await loadVaultData();
+                            }}
+                            title="Rename folder"
+                            className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-400 hover:text-sky-300"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                          <button
+                            onClick={async () => {
+                              if (
+                                !window.confirm(
+                                  `Delete folder "${folder.name}"? Sessions inside will move to Unfiled.`
+                                )
+                              ) {
+                                return;
+                              }
+                              await api.deleteFolder(folder.id);
+                              await loadVaultData();
+                            }}
+                            title="Delete folder"
+                            className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-400 hover:text-rose-400"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        {!collapsed && (
+                          <div className="pl-4 space-y-0.5 pb-1">
+                            {folderSessions.map((s) => (
+                              <div
+                                key={s.id}
+                                draggable
+                                onDragStart={(e) => {
+                                  e.dataTransfer.setData("text/session-id", s.id);
+                                  setDraggingSessionId(s.id);
+                                }}
+                                onDragEnd={() => {
+                                  setDraggingSessionId(null);
+                                  setDropFolderTarget(null);
+                                }}
+                                className="group flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-vault-surface text-xs cursor-grab active:cursor-grabbing"
+                              >
+                                <button
+                                  onClick={() => void launchSession(s)}
+                                  className="flex-1 flex items-center gap-1.5 text-left min-w-0"
+                                >
+                                  {s.favorite && (
+                                    <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className="truncate text-slate-100 font-medium">{s.name}</div>
+                                    <div className="truncate text-[10px] text-slate-500 font-mono">
+                                      {s.protocol.toUpperCase()} • {s.host || "local"}
+                                    </div>
+                                  </div>
+                                </button>
+                                <select
+                                  value={s.folder_id ?? ""}
+                                  title="Move to folder"
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={async (e) => {
+                                    const dest = e.target.value || null;
+                                    await api.moveSessionToFolder(s.id, dest);
+                                    await loadVaultData();
+                                    pushToast("Session moved", "success");
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 w-4 h-4 bg-transparent text-[10px] cursor-pointer outline-none"
+                                >
+                                  <option value="">(Unfiled)</option>
+                                  {folders.map((f) => (
+                                    <option key={f.id} value={f.id}>
+                                      {f.name}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  onClick={() => {
+                                    setEditingSession(s);
+                                    setSessionModalOpen(true);
+                                  }}
+                                  title="Edit / View Password"
+                                  className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-400 hover:text-amber-300"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                </button>
+                                <button
+                                  onClick={() => setDeleteTarget(s)}
+                                  title="Delete Session"
+                                  className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-400 hover:text-rose-400"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                            {folderSessions.length === 0 && (
+                              <div className="text-[10px] text-slate-500 px-2 py-1 italic">
+                                Drop sessions here
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Unfiled / Root Sessions Drop Zone */}
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDropFolderTarget("root");
+                    }}
+                    onDragLeave={() => {
+                      if (dropFolderTarget === "root") setDropFolderTarget(null);
+                    }}
+                    onDrop={async (e) => {
+                      e.preventDefault();
+                      const sid = e.dataTransfer.getData("text/session-id") || draggingSessionId;
+                      setDropFolderTarget(null);
+                      setDraggingSessionId(null);
+                      if (!sid) return;
+                      await api.moveSessionToFolder(sid, null);
+                      await loadVaultData();
+                      pushToast("Moved session to Unfiled", "success");
+                    }}
+                    className={`rounded-lg border transition pt-1 ${
+                      dropFolderTarget === "root"
+                        ? "border-sky-400 bg-sky-500/15"
+                        : "border-transparent"
+                    }`}
+                  >
+                    {folders.length > 0 && (
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500 px-2 pb-0.5">
+                        Unfiled ({filteredSessions.filter((s) => !s.folder_id).length})
+                      </div>
+                    )}
+                    {filteredSessions
+                      .filter((s) => !s.folder_id)
+                      .map((s) => (
+                        <div
+                          key={s.id}
+                          draggable
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData("text/session-id", s.id);
+                            setDraggingSessionId(s.id);
+                          }}
+                          onDragEnd={() => {
+                            setDraggingSessionId(null);
+                            setDropFolderTarget(null);
+                          }}
+                          className="group flex items-center gap-1 px-2 py-1.5 rounded-lg hover:bg-vault-surface text-xs cursor-grab active:cursor-grabbing"
+                        >
+                          <button
+                            onClick={() => void launchSession(s)}
+                            className="flex-1 flex items-center gap-2 text-left min-w-0"
+                          >
+                            {s.favorite && (
+                              <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
+                            )}
+                            <div className="min-w-0">
+                              <div className="truncate text-slate-100 font-medium">{s.name}</div>
+                              <div className="truncate text-[10px] text-slate-500 font-mono">
+                                {s.protocol.toUpperCase()} • {s.host || "local"}
+                              </div>
+                            </div>
+                          </button>
+                          {folders.length > 0 && (
+                            <select
+                              value={s.folder_id ?? ""}
+                              title="Move to folder"
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={async (e) => {
+                                const dest = e.target.value || null;
+                                await api.moveSessionToFolder(s.id, dest);
+                                await loadVaultData();
+                                pushToast("Session moved", "success");
+                              }}
+                              className="opacity-0 group-hover:opacity-100 w-4 h-4 bg-transparent text-[10px] cursor-pointer outline-none"
+                            >
+                              <option value="">(Unfiled)</option>
+                              {folders.map((f) => (
+                                <option key={f.id} value={f.id}>
+                                  {f.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <button
+                            onClick={() => {
+                              setEditingSession(s);
+                              setSessionModalOpen(true);
+                            }}
+                            title="Edit / View Password"
+                            className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-400 hover:text-amber-300"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                          <button
+                            onClick={() => setDeleteTarget(s)}
+                            title="Delete Session"
+                            className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-400 hover:text-rose-400"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                  </div>
                   {filteredSessions.length === 0 && (
                     <p className="text-[11px] text-slate-500 px-2 py-3">
-                      No saved sessions yet. Click <span className="text-red-400">+ Session</span> above.
+                      No saved sessions yet. Click <span className="text-sky-400">+ Session</span> above.
                     </p>
                   )}
                 </>
@@ -1224,7 +1462,7 @@ export default function App() {
           )}
         </div>
         <div>
-          v0.6.0 • Tabs: {tabs.length} • Sessions: {sessions.length}
+          v0.7.0 • Tabs: {tabs.length} • Sessions: {sessions.length}
         </div>
       </footer>
 

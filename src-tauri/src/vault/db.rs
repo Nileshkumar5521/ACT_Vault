@@ -10,9 +10,10 @@ use crate::vault::crypto::{
     decrypt_string, encrypt_string, EncryptedBlob, KdfParams, VaultDek,
 };
 use crate::vault::models::{
-    BookmarkInput, BookmarkItem, CredentialInput, CredentialItem, DiagramInput, DiagramItem,
-    Folder, LdapConfig, MacroInput, MacroItem, MacroStep, SessionInput, SessionItem,
-    SessionProtocol, SnippetInput, SnippetItem, TunnelInput, TunnelItem,
+    BookmarkInput, BookmarkItem, BrowserCredInput, BrowserCredItem, CredentialInput,
+    CredentialItem, DiagramInput, DiagramItem, Folder, LdapConfig, MacroInput, MacroItem,
+    MacroStep, SessionInput, SessionItem, SessionProtocol, SnippetInput, SnippetItem,
+    TunnelInput, TunnelItem,
 };
 
 pub struct VaultDb {
@@ -160,6 +161,16 @@ impl VaultDb {
                 name TEXT NOT NULL,
                 description TEXT NOT NULL DEFAULT '',
                 data_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS browser_creds (
+                id TEXT PRIMARY KEY,
+                origin TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                username TEXT NOT NULL,
+                password_enc TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -351,6 +362,26 @@ impl VaultDb {
     pub fn delete_folder(&self, id: &str) -> AppResult<()> {
         let conn = self.conn()?;
         conn.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn rename_folder(&self, id: &str, name: &str) -> AppResult<()> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::InvalidInput("Folder name cannot be empty".into()));
+        }
+        let conn = self.conn()?;
+        conn.execute("UPDATE folders SET name = ?1 WHERE id = ?2", params![trimmed, id])?;
+        Ok(())
+    }
+
+    pub fn move_session_to_folder(&self, session_id: &str, folder_id: Option<String>) -> AppResult<()> {
+        let conn = self.conn()?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE sessions SET folder_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![folder_id, now, session_id],
+        )?;
         Ok(())
     }
 
@@ -1017,6 +1048,108 @@ impl VaultDb {
     pub fn delete_diagram(&self, id: &str) -> AppResult<()> {
         let conn = self.conn()?;
         conn.execute("DELETE FROM diagrams WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    // ─── Built-in Browser Saved Logins (Encrypted) ─────────────────────────────
+
+    pub fn list_browser_creds(&self) -> AppResult<Vec<BrowserCredItem>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, origin, label, username, password_enc IS NOT NULL, created_at, updated_at
+             FROM browser_creds ORDER BY origin COLLATE NOCASE, username COLLATE NOCASE",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(BrowserCredItem {
+                    id: r.get(0)?,
+                    origin: r.get(1)?,
+                    label: r.get(2)?,
+                    username: r.get(3)?,
+                    has_password: r.get::<_, i64>(4)? != 0,
+                    created_at: r.get(5)?,
+                    updated_at: r.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn upsert_browser_cred(
+        &self,
+        dek: &VaultDek,
+        input: BrowserCredInput,
+    ) -> AppResult<BrowserCredItem> {
+        let origin = input.origin.trim().to_string();
+        if origin.is_empty() {
+            return Err(AppError::InvalidInput("Site origin / host is required".into()));
+        }
+        let id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn()?;
+        let existing: Option<(Option<String>, String)> = conn
+            .query_row(
+                "SELECT password_enc, created_at FROM browser_creds WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (prev_pw, created_at) = existing.unwrap_or((None, now.clone()));
+        let pw_enc = match input.password.filter(|s| !s.is_empty()) {
+            Some(p) => Some(encrypt_string(dek, &p)?),
+            None => prev_pw,
+        };
+        let label = if input.label.trim().is_empty() {
+            origin.clone()
+        } else {
+            input.label.trim().to_string()
+        };
+        conn.execute(
+            "INSERT INTO browser_creds (id, origin, label, username, password_enc, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               origin = excluded.origin,
+               label = excluded.label,
+               username = excluded.username,
+               password_enc = excluded.password_enc,
+               updated_at = excluded.updated_at",
+            params![id, origin, label, input.username.trim(), pw_enc, created_at, now],
+        )?;
+        Ok(BrowserCredItem {
+            id,
+            origin,
+            label,
+            username: input.username.trim().to_string(),
+            has_password: pw_enc.is_some(),
+            created_at,
+            updated_at: now,
+        })
+    }
+
+    pub fn get_browser_cred_secret(
+        &self,
+        dek: &VaultDek,
+        id: &str,
+    ) -> AppResult<(String, String)> {
+        let conn = self.conn()?;
+        let row: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT username, password_enc FROM browser_creds WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (username, pw_enc) = row.ok_or_else(|| AppError::NotFound("Browser login".into()))?;
+        let password = match pw_enc {
+            Some(blob) => decrypt_string(dek, &blob)?,
+            None => String::new(),
+        };
+        Ok((username, password))
+    }
+
+    pub fn delete_browser_cred(&self, id: &str) -> AppResult<()> {
+        let conn = self.conn()?;
+        conn.execute("DELETE FROM browser_creds WHERE id = ?1", [id])?;
         Ok(())
     }
 

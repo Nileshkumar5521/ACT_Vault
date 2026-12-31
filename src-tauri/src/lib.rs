@@ -59,7 +59,9 @@ pub fn run() {
             // Folders & Sessions
             commands::list_folders,
             commands::create_folder,
+            commands::rename_folder,
             commands::delete_folder,
+            commands::move_session_to_folder,
             commands::list_sessions,
             commands::upsert_session,
             commands::delete_session,
@@ -165,6 +167,11 @@ pub fn run() {
             commands::browser_navigate,
             commands::browser_action,
             commands::browser_set_zoom,
+            commands::list_browser_creds,
+            commands::upsert_browser_cred,
+            commands::delete_browser_cred,
+            commands::browser_autofill_cred,
+            commands::copy_browser_cred_password,
             commands::browser_close,
             commands::open_external_url,
             // Network Tools

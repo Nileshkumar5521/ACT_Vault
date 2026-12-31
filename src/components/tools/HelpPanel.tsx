@@ -45,8 +45,8 @@ const SECTIONS = [
     items: [
       "Add devices (ISP, Firewall, Router, Core/Dist/Access Switches, Servers, APs, NAS) from the left palette.",
       "Shortcuts: press M for Mouse (click/box-select), H for Hand (drag to pan), C for Cable (multi-link / LACP bundle).",
-      "Spacious 2400×1600 canvas: zoom down to 20% or drag cables freely by grabbing the bend handle dot on any selected link (or use the Cable Bend & Label Position sliders).",
-      "Multiple parallel uplinks (e.g. 3× LACP) curve apart automatically with zero label overlap and draw inside a dotted LACP capsule box.",
+      "Spacious auto-scaling canvas (starts at 2800×1800 and expands automatically): use Auto-Fit, Undo/Redo (Ctrl+Z/Y), Duplicate (Ctrl+D), Snap-to-Grid, and drag the yellow dot on any cable to bend it.",
+      "Includes both Network devices (Core/Dist/Access Switch, Firewall, Router, Server, AP, NAS) and Electrical equipment (Mains, Generator/DG, Transformer, MCB, UPS, PDU, Battery Bank, Inverter, Ground) with AC/DC/Earth cable types.",
       "Pick any cable color and tag devices/links as Existing, Proposed (NEW), Upgrade (CHG), or Remove (REM) with All / Existing / Proposed view filters.",
       "Export to SVG vector file (uses native Rust writer so it saves cleanly to any folder) or copy Mermaid flowchart text.",
     ],

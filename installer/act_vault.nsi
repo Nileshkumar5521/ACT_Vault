@@ -6,7 +6,7 @@ Unicode true
 
 !define APP_NAME "ACT Vault"
 !define APP_EXE "ACT Vault.exe"
-!define APP_VERSION "0.6.0"
+!define APP_VERSION "0.7.0"
 !define APP_PUBLISHER "ACT Vault"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ACTVault"
 

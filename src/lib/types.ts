@@ -295,6 +295,24 @@ export interface UpdateCheckResult {
   asset_size: number | null;
 }
 
+export interface BrowserCredItem {
+  id: string;
+  origin: string;
+  label: string;
+  username: string;
+  has_password: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BrowserCredInput {
+  id?: string | null;
+  origin: string;
+  label: string;
+  username: string;
+  password?: string | null;
+}
+
 export interface MacroTriggerButton {
   macroId: string;
   label: string;

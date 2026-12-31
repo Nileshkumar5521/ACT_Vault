@@ -16,15 +16,20 @@ import {
   Copy,
   CheckSquare,
   Layers,
+  Undo2,
+  Redo2,
+  Zap,
+  Network,
 } from "lucide-react";
 import { api, extractErrorMessage } from "../../lib/ipc";
 import type { DiagramItem, SessionItem } from "../../lib/types";
 import { useAppStore } from "../../stores/appStore";
 
-const SHEET_W = 2400;
-const SHEET_H = 1600;
+const MIN_SHEET_W = 2800;
+const MIN_SHEET_H = 1800;
 
 type DeviceKind =
+  // Network & Compute
   | "cloud"
   | "firewall"
   | "router"
@@ -33,9 +38,28 @@ type DeviceKind =
   | "access_switch"
   | "server"
   | "ap"
-  | "storage";
+  | "storage"
+  // Electrical & Power
+  | "grid"
+  | "generator"
+  | "transformer"
+  | "mcb"
+  | "ups"
+  | "pdu"
+  | "battery"
+  | "inverter"
+  | "ground";
 
-type LinkKind = "10g_fiber" | "1g_copper" | "lag" | "wan" | "mgmt";
+type LinkKind =
+  | "10g_fiber"
+  | "1g_copper"
+  | "lag"
+  | "wan"
+  | "mgmt"
+  | "ac_power"
+  | "dc_power"
+  | "earth";
+
 type ProposalState = "existing" | "proposed" | "upgrade" | "remove";
 
 interface DiagramNode {
@@ -48,6 +72,7 @@ interface DiagramNode {
   model: string;
   vlans: string;
   ports: string;
+  power?: string;
   notes: string;
   proposal?: ProposalState;
   sessionId?: string | null;
@@ -62,9 +87,7 @@ interface DiagramEdge {
   color?: string;
   bundleGroup?: string;
   proposal?: ProposalState;
-  /** Extra manual perpendicular bend offset (-360..360) so users can angle/bend cables freely */
   bend?: number;
-  /** Label slide position along cable curve (0.15..0.85) */
   labelPos?: number;
   comment?: string;
 }
@@ -74,9 +97,33 @@ interface DiagramData {
   edges: DiagramEdge[];
 }
 
+const NETWORK_DEVICES: DeviceKind[] = [
+  "cloud",
+  "firewall",
+  "router",
+  "core_switch",
+  "dist_switch",
+  "access_switch",
+  "server",
+  "ap",
+  "storage",
+];
+
+const ELECTRICAL_DEVICES: DeviceKind[] = [
+  "grid",
+  "generator",
+  "transformer",
+  "mcb",
+  "ups",
+  "pdu",
+  "battery",
+  "inverter",
+  "ground",
+];
+
 const DEVICE_META: Record<
   DeviceKind,
-  { name: string; color: string; bg: string; short: string }
+  { name: string; color: string; bg: string; short: string; electrical?: boolean }
 > = {
   cloud: { name: "ISP / Cloud", color: "#38bdf8", bg: "#0c2233", short: "ISP" },
   firewall: { name: "Firewall", color: "#f87171", bg: "#2b1316", short: "FW" },
@@ -87,6 +134,16 @@ const DEVICE_META: Record<
   server: { name: "Server / Host", color: "#cbd5e1", bg: "#1e293b", short: "SRV" },
   ap: { name: "Access Point", color: "#facc15", bg: "#2b250e", short: "AP" },
   storage: { name: "Storage / NAS", color: "#22d3ee", bg: "#0e262e", short: "NAS" },
+  // Electrical
+  grid: { name: "Mains / Utility Grid", color: "#ef4444", bg: "#2d1215", short: "GRID", electrical: true },
+  generator: { name: "Generator / DG", color: "#f97316", bg: "#2c1a0e", short: "DG", electrical: true },
+  transformer: { name: "Transformer / Meter", color: "#fb923c", bg: "#291c10", short: "XFMR", electrical: true },
+  mcb: { name: "Circuit Breaker / MCB", color: "#facc15", bg: "#2b240d", short: "MCB", electrical: true },
+  ups: { name: "UPS System", color: "#f59e0b", bg: "#2a200d", short: "UPS", electrical: true },
+  pdu: { name: "Rack PDU", color: "#eab308", bg: "#27210d", short: "PDU", electrical: true },
+  battery: { name: "Battery Bank", color: "#fbbf24", bg: "#28220f", short: "BATT", electrical: true },
+  inverter: { name: "Inverter / Rectifier", color: "#fb7185", bg: "#2c141d", short: "INV", electrical: true },
+  ground: { name: "Earthing / Ground", color: "#84cc16", bg: "#1b2810", short: "GND", electrical: true },
 };
 
 const LINK_META: Record<
@@ -98,6 +155,9 @@ const LINK_META: Record<
   lag: { name: "LACP / Bundle", color: "#34d399", width: 2.8 },
   wan: { name: "WAN / ISP", color: "#fb923c", width: 2.8, dash: "9 5" },
   mgmt: { name: "MGMT / OOB", color: "#94a3b8", width: 1.8, dash: "5 4" },
+  ac_power: { name: "AC Power (230/415V)", color: "#ef4444", width: 3 },
+  dc_power: { name: "DC Power (-48/12V)", color: "#f59e0b", width: 2.8, dash: "8 3" },
+  earth: { name: "Earth / Ground", color: "#84cc16", width: 2.2, dash: "5 4" },
 };
 
 const CABLE_COLORS = [
@@ -105,10 +165,11 @@ const CABLE_COLORS = [
   "#38bdf8",
   "#34d399",
   "#facc15",
-  "#f87171",
+  "#ef4444",
   "#fb923c",
   "#22d3ee",
   "#f472b6",
+  "#84cc16",
   "#94a3b8",
 ];
 
@@ -124,47 +185,142 @@ const PROPOSAL_META: Record<
 
 const STARTER_TEMPLATE: DiagramData = {
   nodes: [
-    { id: "isp", label: "ISP Fiber", kind: "cloud", x: 760, y: 120, ip: "WAN", model: "Dual ISP", vlans: "", ports: "", notes: "", proposal: "existing" },
-    { id: "fw1", label: "FW-EDGE-01", kind: "firewall", x: 760, y: 260, ip: "10.0.0.1", model: "HA Pair", vlans: "Outside/DMZ", ports: "8×10G", notes: "", proposal: "existing" },
-    { id: "core1", label: "SW-CORE-01", kind: "core_switch", x: 760, y: 440, ip: "10.0.1.1", model: "L3 Core", vlans: "10,20,30,99", ports: "24×SFP+", notes: "", proposal: "existing" },
-    { id: "dist1", label: "SW-DIST-A", kind: "dist_switch", x: 420, y: 680, ip: "10.0.1.11", model: "L3 Dist", vlans: "10,20", ports: "24×1G/4×10G", notes: "", proposal: "existing" },
-    { id: "dist2", label: "SW-DIST-B", kind: "dist_switch", x: 1100, y: 680, ip: "10.0.1.12", model: "L3 Dist", vlans: "30,99", ports: "24×1G/4×10G", notes: "", proposal: "proposed" },
-    { id: "acc1", label: "SW-ACC-FL1", kind: "access_switch", x: 260, y: 920, ip: "10.0.10.21", model: "48p PoE+", vlans: "10 (Corp)", ports: "48×1G", notes: "", proposal: "existing" },
-    { id: "ap1", label: "AP-FLOOR-1", kind: "ap", x: 560, y: 920, ip: "10.0.20.51", model: "Wi-Fi 6E", vlans: "20 (WiFi)", ports: "1×2.5G", notes: "", proposal: "upgrade" },
-    { id: "srv1", label: "APP-CLUSTER", kind: "server", x: 960, y: 920, ip: "10.0.30.10", model: "Proxmox", vlans: "30 (Srv)", ports: "2×10G", notes: "", proposal: "existing" },
-    { id: "nas1", label: "NAS-BACKUP", kind: "storage", x: 1260, y: 920, ip: "10.0.30.50", model: "12-Bay", vlans: "30 (Srv)", ports: "2×10G", notes: "", proposal: "existing" },
+    // Network tier
+    { id: "isp", label: "ISP Fiber", kind: "cloud", x: 640, y: 120, ip: "WAN", model: "Dual ISP", vlans: "", ports: "", notes: "", proposal: "existing" },
+    { id: "fw1", label: "FW-EDGE-01", kind: "firewall", x: 640, y: 270, ip: "10.0.0.1", model: "HA Pair", vlans: "Outside/DMZ", ports: "8×10G", notes: "", proposal: "existing" },
+    { id: "core1", label: "SW-CORE-01", kind: "core_switch", x: 640, y: 460, ip: "10.0.1.1", model: "L3 Core", vlans: "10,20,30", ports: "24×SFP+", notes: "", proposal: "existing" },
+    { id: "dist1", label: "SW-DIST-A", kind: "dist_switch", x: 340, y: 720, ip: "10.0.1.11", model: "L3 Dist", vlans: "10,20", ports: "24×1G/4×10G", notes: "", proposal: "existing" },
+    { id: "dist2", label: "SW-DIST-B", kind: "dist_switch", x: 940, y: 720, ip: "10.0.1.12", model: "L3 Dist", vlans: "30,99", ports: "24×1G/4×10G", notes: "", proposal: "proposed" },
+    { id: "acc1", label: "SW-ACC-FL1", kind: "access_switch", x: 200, y: 970, ip: "10.0.10.21", model: "48p PoE+", vlans: "10 (Corp)", ports: "48×1G", power: "370W PoE", notes: "", proposal: "existing" },
+    { id: "ap1", label: "AP-FLOOR-1", kind: "ap", x: 470, y: 970, ip: "10.0.20.51", model: "Wi-Fi 6E", vlans: "20", ports: "1×2.5G", notes: "", proposal: "upgrade" },
+    { id: "srv1", label: "APP-CLUSTER", kind: "server", x: 820, y: 970, ip: "10.0.30.10", model: "Proxmox", vlans: "30", ports: "2×10G", notes: "", proposal: "existing" },
+    { id: "nas1", label: "NAS-BACKUP", kind: "storage", x: 1090, y: 970, ip: "10.0.30.50", model: "12-Bay", vlans: "30", ports: "2×10G", notes: "", proposal: "existing" },
+    // Electrical / Power tier (right side)
+    { id: "grid1", label: "MAINS 415V", kind: "grid", x: 1460, y: 120, ip: "", model: "3-Phase", vlans: "", ports: "", power: "63A", notes: "", proposal: "existing" },
+    { id: "dg1", label: "DG-BACKUP", kind: "generator", x: 1700, y: 120, ip: "", model: "40kVA", vlans: "", ports: "", power: "Auto ATS", notes: "", proposal: "existing" },
+    { id: "mcb1", label: "MAIN-MCB", kind: "mcb", x: 1580, y: 270, ip: "", model: "DP/TPN", vlans: "", ports: "", power: "32A", notes: "", proposal: "existing" },
+    { id: "ups1", label: "UPS-RACK-01", kind: "ups", x: 1580, y: 460, ip: "10.0.99.5", model: "Online 6kVA", vlans: "MGMT", ports: "SNMP", power: "6kVA / 48V", notes: "", proposal: "existing" },
+    { id: "batt1", label: "BATT-BANK", kind: "battery", x: 1840, y: 460, ip: "", model: "16×12V", vlans: "", ports: "", power: "192V DC", notes: "", proposal: "existing" },
+    { id: "pdu1", label: "PDU-RACK-A", kind: "pdu", x: 1460, y: 720, ip: "10.0.99.6", model: "Metered", vlans: "", ports: "12×C13", power: "16A 230V", notes: "", proposal: "existing" },
+    { id: "gnd1", label: "EARTH-PIT", kind: "ground", x: 1720, y: 720, ip: "", model: "Copper Rod", vlans: "", ports: "", power: "<1 Ohm", notes: "", proposal: "existing" },
   ],
   edges: [
     { id: "e1", from: "isp", to: "fw1", label: "WAN 1G", kind: "wan", color: "#fb923c", proposal: "existing" },
-    { id: "e2", from: "fw1", to: "core1", label: "Te1/1 ↔ Te1/1", kind: "lag", color: "#34d399", bundleGroup: "Po1", proposal: "existing" },
-    { id: "e2b", from: "fw1", to: "core1", label: "Te1/2 ↔ Te1/2", kind: "lag", color: "#34d399", bundleGroup: "Po1", proposal: "existing" },
-    // 3-uplink LACP bundle between SW-CORE-01 and SW-DIST-A
-    { id: "e3a", from: "core1", to: "dist1", label: "Te1/0/1", kind: "lag", color: "#a78bfa", bundleGroup: "Po10", proposal: "existing", labelPos: 0.38 },
+    { id: "e2", from: "fw1", to: "core1", label: "Te1/1", kind: "lag", color: "#34d399", bundleGroup: "Po1", proposal: "existing", labelPos: 0.42 },
+    { id: "e2b", from: "fw1", to: "core1", label: "Te1/2", kind: "lag", color: "#34d399", bundleGroup: "Po1", proposal: "existing", labelPos: 0.58 },
+    { id: "e3a", from: "core1", to: "dist1", label: "Te1/0/1", kind: "lag", color: "#a78bfa", bundleGroup: "Po10", proposal: "existing", labelPos: 0.36 },
     { id: "e3b", from: "core1", to: "dist1", label: "Te1/0/2", kind: "lag", color: "#a78bfa", bundleGroup: "Po10", proposal: "existing", labelPos: 0.5 },
-    { id: "e3c", from: "core1", to: "dist1", label: "Te1/0/3", kind: "lag", color: "#a78bfa", bundleGroup: "Po10", proposal: "existing", labelPos: 0.62 },
-    // Proposed 2x LACP bundle to SW-DIST-B
+    { id: "e3c", from: "core1", to: "dist1", label: "Te1/0/3", kind: "lag", color: "#a78bfa", bundleGroup: "Po10", proposal: "existing", labelPos: 0.64 },
     { id: "e4a", from: "core1", to: "dist2", label: "Te2/0/1", kind: "lag", color: "#34d399", bundleGroup: "Po20", proposal: "proposed", labelPos: 0.42 },
     { id: "e4b", from: "core1", to: "dist2", label: "Te2/0/2", kind: "lag", color: "#34d399", bundleGroup: "Po20", proposal: "proposed", labelPos: 0.58 },
-    { id: "e5", from: "dist1", to: "acc1", label: "Gi1/0/1 ↔ Te1/1", kind: "10g_fiber", color: "#38bdf8", proposal: "existing" },
+    { id: "e5", from: "dist1", to: "acc1", label: "10G Trunk", kind: "10g_fiber", color: "#38bdf8", proposal: "existing" },
     { id: "e6", from: "dist1", to: "ap1", label: "PoE+ 2.5G", kind: "1g_copper", color: "#facc15", proposal: "upgrade" },
-    { id: "e7", from: "dist2", to: "srv1", label: "Bond0 2×10G", kind: "lag", color: "#22d3ee", bundleGroup: "Bond0", proposal: "proposed" },
+    { id: "e7", from: "dist2", to: "srv1", label: "Bond0 10G", kind: "lag", color: "#22d3ee", bundleGroup: "Bond0", proposal: "proposed" },
     { id: "e8", from: "dist2", to: "nas1", label: "10G Storage", kind: "10g_fiber", color: "#f472b6", proposal: "proposed" },
+    // Power links
+    { id: "p1", from: "grid1", to: "mcb1", label: "AC 415V", kind: "ac_power", color: "#ef4444", proposal: "existing" },
+    { id: "p2", from: "dg1", to: "mcb1", label: "ATS Feed", kind: "ac_power", color: "#f97316", proposal: "existing" },
+    { id: "p3", from: "mcb1", to: "ups1", label: "32A Feed", kind: "ac_power", color: "#ef4444", proposal: "existing" },
+    { id: "p4", from: "ups1", to: "batt1", label: "192V DC", kind: "dc_power", color: "#f59e0b", proposal: "existing" },
+    { id: "p5", from: "ups1", to: "pdu1", label: "230V Out", kind: "ac_power", color: "#ef4444", proposal: "existing" },
+    { id: "p6", from: "ups1", to: "gnd1", label: "Earth PE", kind: "earth", color: "#84cc16", proposal: "existing" },
+    { id: "p7", from: "pdu1", to: "core1", label: "PSU Feed", kind: "ac_power", color: "#ef4444", bend: 80, proposal: "existing" },
   ],
 };
+
+/** Crisp mini vector glyph rendered inside each diagram node */
+function DeviceGlyph({ kind, color }: { kind: DeviceKind; color: string }) {
+  switch (kind) {
+    case "ups":
+    case "mcb":
+    case "grid":
+    case "generator":
+    case "transformer":
+    case "inverter":
+      return <path d="M9 1 L3 9 H7.5 L6 15 L12.5 7 H8 Z" fill={color} />;
+    case "battery":
+      return (
+        <g stroke={color} strokeWidth="1.4" fill="none">
+          <rect x="2" y="4" width="11" height="8" rx="1.5" />
+          <line x1="13" y1="6.5" x2="14.5" y2="6.5" />
+          <rect x="4" y="6" width="3" height="4" fill={color} />
+        </g>
+      );
+    case "ground":
+      return (
+        <g stroke={color} strokeWidth="1.6" strokeLinecap="round">
+          <line x1="8" y1="2" x2="8" y2="8" />
+          <line x1="3" y1="8" x2="13" y2="8" />
+          <line x1="5" y1="11" x2="11" y2="11" />
+          <line x1="7" y1="14" x2="9" y2="14" />
+        </g>
+      );
+    case "pdu":
+      return (
+        <g stroke={color} strokeWidth="1.2" fill="none">
+          <rect x="1.5" y="4" width="13" height="8" rx="1.5" />
+          <circle cx="5" cy="8" r="1" fill={color} />
+          <circle cx="8" cy="8" r="1" fill={color} />
+          <circle cx="11" cy="8" r="1" fill={color} />
+        </g>
+      );
+    case "cloud":
+      return <path d="M4.5 12 H12 A2.8 2.8 0 0 0 12 6.5 A4 4 0 0 0 4.5 7 A2.6 2.6 0 0 0 4.5 12 Z" fill={color} fillOpacity="0.85" />;
+    case "firewall":
+      return (
+        <g stroke={color} strokeWidth="1.2" fill={color} fillOpacity="0.3">
+          <rect x="2" y="3" width="12" height="10" rx="1" />
+          <line x1="2" y1="8" x2="14" y2="8" />
+          <line x1="8" y1="3" x2="8" y2="8" />
+          <line x1="5" y1="8" x2="5" y2="13" />
+          <line x1="11" y1="8" x2="11" y2="13" />
+        </g>
+      );
+    case "router":
+      return (
+        <g stroke={color} strokeWidth="1.4" fill="none">
+          <circle cx="8" cy="8" r="5.5" />
+          <line x1="4.5" y1="8" x2="11.5" y2="8" />
+          <line x1="8" y1="4.5" x2="8" y2="11.5" />
+        </g>
+      );
+    case "core_switch":
+    case "dist_switch":
+    case "access_switch":
+      return (
+        <g stroke={color} strokeWidth="1.3" fill="none">
+          <rect x="1.5" y="4.5" width="13" height="7" rx="1.2" />
+          <circle cx="4.5" cy="8" r="0.9" fill={color} />
+          <circle cx="7" cy="8" r="0.9" fill={color} />
+          <circle cx="9.5" cy="8" r="0.9" fill={color} />
+          <circle cx="12" cy="8" r="0.9" fill={color} />
+        </g>
+      );
+    case "ap":
+      return (
+        <g stroke={color} strokeWidth="1.4" fill="none" strokeLinecap="round">
+          <path d="M2.5 6.5 Q8 1.5 13.5 6.5" />
+          <path d="M4.8 9 Q8 6 11.2 9" />
+          <circle cx="8" cy="11.8" r="1.1" fill={color} />
+        </g>
+      );
+    default:
+      return (
+        <g stroke={color} strokeWidth="1.3" fill="none">
+          <rect x="2.5" y="2.5" width="11" height="4.5" rx="1" />
+          <rect x="2.5" y="9" width="11" height="4.5" rx="1" />
+          <circle cx="5" cy="4.7" r="0.7" fill={color} />
+          <circle cx="5" cy="11.2" r="0.7" fill={color} />
+        </g>
+      );
+  }
+}
 
 function pairKey(a: string, b: string): string {
   return a < b ? `${a}::${b}` : `${b}::${a}`;
 }
 
-function quadPoint(
-  x1: number,
-  y1: number,
-  cx: number,
-  cy: number,
-  x2: number,
-  y2: number,
-  t: number
-) {
+function quadPoint(x1: number, y1: number, cx: number, cy: number, x2: number, y2: number, t: number) {
   const mt = 1 - t;
   return {
     x: mt * mt * x1 + 2 * mt * t * cx + t * t * x2,
@@ -175,7 +331,7 @@ function quadPoint(
 function buildMermaid(data: DiagramData): string {
   const lines = ["flowchart TD"];
   for (const n of data.nodes) {
-    const sub = [n.ip, n.model, n.proposal && n.proposal !== "existing" ? n.proposal.toUpperCase() : ""]
+    const sub = [n.ip, n.power, n.model, n.proposal && n.proposal !== "existing" ? n.proposal.toUpperCase() : ""]
       .filter(Boolean)
       .join(" / ");
     const label = sub ? `${n.label} (${sub})` : n.label;
@@ -207,10 +363,13 @@ export function DiagramPanel() {
 
   const [diagrams, setDiagrams] = useState<DiagramItem[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
-  const [name, setName] = useState("Core Switch Architecture");
+  const [name, setName] = useState("Network & Power Architecture");
   const [nodes, setNodes] = useState<DiagramNode[]>(STARTER_TEMPLATE.nodes);
   const [edges, setEdges] = useState<DiagramEdge[]>(STARTER_TEMPLATE.edges);
+  const [past, setPast] = useState<DiagramData[]>([]);
+  const [future, setFuture] = useState<DiagramData[]>([]);
 
+  const [paletteTab, setPaletteTab] = useState<"network" | "electrical">("network");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [tool, setTool] = useState<"select" | "hand" | "link">("select");
@@ -220,9 +379,10 @@ export function DiagramPanel() {
   const [linkCount, setLinkCount] = useState(1);
   const [linkBundle, setLinkBundle] = useState("Po1");
   const [proposalFilter, setProposalFilter] = useState<"all" | "existing" | "proposed">("all");
+  const [snapGrid, setSnapGrid] = useState(true);
 
-  const [zoom, setZoom] = useState(0.65);
-  const [pan, setPan] = useState({ x: 20, y: 10 });
+  const [zoom, setZoom] = useState(0.55);
+  const [pan, setPan] = useState({ x: 24, y: 20 });
   const [panning, setPanning] = useState<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const [draggingGroup, setDraggingGroup] = useState<{
     sx: number;
@@ -241,6 +401,31 @@ export function DiagramPanel() {
   } | null>(null);
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
 
+  const pushHistory = () => {
+    setPast((p) => [...p.slice(-24), { nodes, edges }]);
+    setFuture([]);
+  };
+
+  const undo = () => {
+    if (past.length === 0) return;
+    const prev = past[past.length - 1];
+    setFuture((f) => [{ nodes, edges }, ...f.slice(0, 24)]);
+    setPast((p) => p.slice(0, -1));
+    setNodes(prev.nodes);
+    setEdges(prev.edges);
+    setSelectedIds([]);
+    setSelectedEdgeId(null);
+  };
+
+  const redo = () => {
+    if (future.length === 0) return;
+    const next = future[0];
+    setPast((p) => [...p.slice(-24), { nodes, edges }]);
+    setFuture((f) => f.slice(1));
+    setNodes(next.nodes);
+    setEdges(next.edges);
+  };
+
   const loadList = async () => {
     try {
       setDiagrams(await api.listDiagrams());
@@ -249,11 +434,53 @@ export function DiagramPanel() {
     }
   };
 
+  // Dynamic auto-scaling sheet bounds — expands automatically as nodes are added or dragged!
+  const sheetW = Math.max(
+    MIN_SHEET_W,
+    ...nodes.map((n) => n.x + 360)
+  );
+  const sheetH = Math.max(
+    MIN_SHEET_H,
+    ...nodes.map((n) => n.y + 300)
+  );
+
+  const fitSheet = (overrideNodes?: DiagramNode[]) => {
+    const targetNodes = overrideNodes ?? nodes;
+    const rect = canvasBoxRef.current?.getBoundingClientRect();
+    if (!rect || targetNodes.length === 0) {
+      setZoom(0.6);
+      setPan({ x: 24, y: 20 });
+      return;
+    }
+    const minX = Math.min(...targetNodes.map((n) => n.x - 120));
+    const maxX = Math.max(...targetNodes.map((n) => n.x + 120));
+    const minY = Math.min(...targetNodes.map((n) => n.y - 80));
+    const maxY = Math.max(...targetNodes.map((n) => n.y + 80));
+    const w = Math.max(360, maxX - minX);
+    const h = Math.max(240, maxY - minY);
+    const nextZoom = Math.min(
+      1.6,
+      Math.max(0.18, Math.min((rect.width - 48) / w, (rect.height - 48) / h))
+    );
+    setZoom(Number(nextZoom.toFixed(2)));
+    setPan({
+      x: Math.round((rect.width - w * nextZoom) / 2 - minX * nextZoom),
+      y: Math.round((rect.height - h * nextZoom) / 2 - minY * nextZoom),
+    });
+  };
+
   useEffect(() => {
     void loadList();
+    const timer = setTimeout(() => fitSheet(), 60);
+    const ro = new ResizeObserver(() => fitSheet());
+    if (canvasBoxRef.current) ro.observe(canvasBoxRef.current);
+    return () => {
+      clearTimeout(timer);
+      ro.disconnect();
+    };
   }, []);
 
-  // Keyboard shortcuts: M = Mouse, H = Hand, C = Cable, Ctrl+A = Select All, Del = Delete
+  // Keyboard shortcuts: M, H, C, Ctrl+A, Ctrl+Z, Ctrl+Y, Ctrl+D, Delete
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -263,6 +490,27 @@ export function DiagramPanel() {
         e.preventDefault();
         setSelectedIds(nodes.map((n) => n.id));
         setSelectedEdgeId(null);
+      } else if ((e.ctrlKey || e.metaKey) && lower === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if ((e.ctrlKey || e.metaKey) && lower === "y") {
+        e.preventDefault();
+        redo();
+      } else if ((e.ctrlKey || e.metaKey) && lower === "d" && selectedIds.length > 0) {
+        e.preventDefault();
+        pushHistory();
+        const dupes = nodes
+          .filter((n) => selectedIds.includes(n.id))
+          .map((n) => ({
+            ...n,
+            id: `n_${crypto.randomUUID().slice(0, 8)}`,
+            label: `${n.label}-copy`,
+            x: n.x + 60,
+            y: n.y + 60,
+          }));
+        setNodes((p) => [...p, ...dupes]);
+        setSelectedIds(dupes.map((d) => d.id));
       } else if (lower === "m" && !e.ctrlKey && !e.metaKey) {
         setTool("select");
         setLinkStart(null);
@@ -273,11 +521,13 @@ export function DiagramPanel() {
         setTool("link");
       } else if (e.key === "Delete" || e.key === "Backspace") {
         if (selectedIds.length > 0) {
+          pushHistory();
           const idSet = new Set(selectedIds);
           setNodes((p) => p.filter((n) => !idSet.has(n.id)));
           setEdges((p) => p.filter((ed) => !idSet.has(ed.from) && !idSet.has(ed.to)));
           setSelectedIds([]);
         } else if (selectedEdgeId) {
+          pushHistory();
           setEdges((p) => p.filter((ed) => ed.id !== selectedEdgeId));
           setSelectedEdgeId(null);
         }
@@ -285,7 +535,7 @@ export function DiagramPanel() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [nodes, selectedIds, selectedEdgeId]);
+  }, [nodes, edges, selectedIds, selectedEdgeId, past, future]);
 
   const clientToSvg = (clientX: number, clientY: number) => {
     const rect = canvasBoxRef.current?.getBoundingClientRect();
@@ -296,26 +546,7 @@ export function DiagramPanel() {
     };
   };
 
-  const fitSheet = () => {
-    const rect = canvasBoxRef.current?.getBoundingClientRect();
-    if (!rect || nodes.length === 0) {
-      setZoom(0.6);
-      setPan({ x: 20, y: 10 });
-      return;
-    }
-    const minX = Math.min(...nodes.map((n) => n.x - 100));
-    const maxX = Math.max(...nodes.map((n) => n.x + 100));
-    const minY = Math.min(...nodes.map((n) => n.y - 70));
-    const maxY = Math.max(...nodes.map((n) => n.y + 70));
-    const w = Math.max(300, maxX - minX);
-    const h = Math.max(200, maxY - minY);
-    const nextZoom = Math.min(1.5, Math.max(0.25, Math.min((rect.width - 40) / w, (rect.height - 40) / h)));
-    setZoom(Number(nextZoom.toFixed(2)));
-    setPan({
-      x: Math.round((rect.width - w * nextZoom) / 2 - minX * nextZoom),
-      y: Math.round((rect.height - h * nextZoom) / 2 - minY * nextZoom),
-    });
-  };
+  const snap = (v: number) => (snapGrid ? Math.round(v / 20) * 20 : Math.round(v));
 
   const loadDiagram = (item: DiagramItem) => {
     try {
@@ -324,9 +555,11 @@ export function DiagramPanel() {
       setName(item.name);
       setNodes(parsed.nodes ?? []);
       setEdges(parsed.edges ?? []);
+      setPast([]);
+      setFuture([]);
       setSelectedIds([]);
       setSelectedEdgeId(null);
-      setTimeout(fitSheet, 20);
+      setTimeout(() => fitSheet(parsed.nodes ?? []), 30);
     } catch {
       pushToast("Could not parse diagram JSON", "error");
     }
@@ -349,23 +582,24 @@ export function DiagramPanel() {
   };
 
   const addNode = (kind: DeviceKind) => {
+    pushHistory();
     const meta = DEVICE_META[kind];
+    const rect = canvasBoxRef.current?.getBoundingClientRect();
     const center = clientToSvg(
-      (canvasBoxRef.current?.getBoundingClientRect().left ?? 0) +
-        (canvasBoxRef.current?.getBoundingClientRect().width ?? 600) / 2,
-      (canvasBoxRef.current?.getBoundingClientRect().top ?? 0) +
-        (canvasBoxRef.current?.getBoundingClientRect().height ?? 400) / 2
+      (rect?.left ?? 0) + (rect?.width ?? 700) / 2,
+      (rect?.top ?? 0) + (rect?.height ?? 500) / 2
     );
     const n: DiagramNode = {
       id: `n_${crypto.randomUUID().slice(0, 8)}`,
       label: `${meta.short}-${nodes.length + 1}`,
       kind,
-      x: Math.max(100, Math.min(SHEET_W - 100, Math.round(center.x / 10) * 10)),
-      y: Math.max(80, Math.min(SHEET_H - 80, Math.round(center.y / 10) * 10)),
+      x: Math.max(120, snap(center.x)),
+      y: Math.max(80, snap(center.y)),
       ip: "",
       model: meta.name,
       vlans: "",
       ports: "",
+      power: meta.electrical ? "230V" : "",
       notes: "",
       proposal: proposalFilter === "proposed" ? "proposed" : "existing",
     };
@@ -377,11 +611,13 @@ export function DiagramPanel() {
 
   const generateFromSessions = () => {
     if (sessions.length === 0) {
-      pushToast("No saved sessions yet — loaded starter 3-tier template", "info");
+      pushToast("No saved sessions yet — loaded Network & Power template", "info");
       setNodes(STARTER_TEMPLATE.nodes);
       setEdges(STARTER_TEMPLATE.edges);
+      setTimeout(() => fitSheet(STARTER_TEMPLATE.nodes), 30);
       return;
     }
+    pushHistory();
     const core: DiagramNode = {
       id: "core_root",
       label: "CORE-SWITCH",
@@ -397,7 +633,7 @@ export function DiagramPanel() {
     };
     const generated: DiagramNode[] = [core];
     const genEdges: DiagramEdge[] = [];
-    sessions.slice(0, 24).forEach((s: SessionItem, i: number) => {
+    sessions.slice(0, 30).forEach((s: SessionItem, i: number) => {
       const col = i % 5;
       const row = Math.floor(i / 5);
       const kind: DeviceKind =
@@ -415,8 +651,8 @@ export function DiagramPanel() {
         id: nid,
         label: s.name,
         kind,
-        x: 360 + col * 270,
-        y: 440 + row * 180,
+        x: 340 + col * 280,
+        y: 440 + row * 190,
         ip: s.host,
         model: s.protocol.toUpperCase(),
         vlans: "",
@@ -439,7 +675,7 @@ export function DiagramPanel() {
     setName("Sessions Topology");
     setNodes(generated);
     setEdges(genEdges);
-    setTimeout(fitSheet, 20);
+    setTimeout(() => fitSheet(generated), 30);
     pushToast(`Generated diagram from ${sessions.length} saved session(s)`, "success");
   };
 
@@ -462,10 +698,9 @@ export function DiagramPanel() {
       const pt = clientToSvg(e.clientX, e.clientY);
       const midX = (bendingEdge.ax + bendingEdge.bx) / 2;
       const midY = (bendingEdge.ay + bendingEdge.by) / 2;
-      // Compute perpendicular projection so quadratic control point follows the user's cursor cleanly!
       const proj = (pt.x - midX) * bendingEdge.nx + (pt.y - midY) * bendingEdge.ny;
       const manualBend = Math.round(
-        Math.max(-420, Math.min(420, proj * 1.4 - bendingEdge.baseAutoOffset))
+        Math.max(-520, Math.min(520, proj * 1.4 - bendingEdge.baseAutoOffset))
       );
       setEdges((prev) =>
         prev.map((ed) => (ed.id === bendingEdge.edgeId ? { ...ed, bend: manualBend } : ed))
@@ -486,8 +721,8 @@ export function DiagramPanel() {
           if (!orig) return n;
           return {
             ...n,
-            x: Math.max(80, Math.min(SHEET_W - 80, Math.round((orig.x + dx) / 10) * 10)),
-            y: Math.max(50, Math.min(SHEET_H - 50, Math.round((orig.y + dy) / 10) * 10)),
+            x: Math.max(80, snap(orig.x + dx)),
+            y: Math.max(50, snap(orig.y + dy)),
           };
         })
       );
@@ -526,8 +761,9 @@ export function DiagramPanel() {
     if (tool === "link") {
       if (!linkStart) {
         setLinkStart(node.id);
-        pushToast(`Click target device to connect ${linkCount}× cable(s) from "${node.label}"`, "info");
+        pushToast(`Click target device to connect ${linkCount}× link(s) from "${node.label}"`, "info");
       } else if (linkStart !== node.id) {
+        pushHistory();
         const count = Math.max(1, Math.min(8, linkCount));
         const useBundle = count >= 2 || linkKind === "lag" ? linkBundle.trim() || "Po1" : "";
         const added: DiagramEdge[] = [];
@@ -536,7 +772,7 @@ export function DiagramPanel() {
             id: `e_${crypto.randomUUID().slice(0, 8)}`,
             from: linkStart,
             to: node.id,
-            label: count > 1 ? `Te1/0/${i + 1}` : LINK_META[linkKind].name.split(" ")[0],
+            label: count > 1 ? `Link-${i + 1}` : LINK_META[linkKind].name.split(" ")[0],
             kind: linkKind,
             color: linkColor,
             bundleGroup: useBundle || undefined,
@@ -550,13 +786,14 @@ export function DiagramPanel() {
         setSelectedIds([]);
         setLinkStart(null);
         pushToast(
-          count > 1 ? `Added ${count}× LACP bundled links (${useBundle})` : "Cable link created",
+          count > 1 ? `Added ${count}× LACP bundled links (${useBundle})` : "Link created",
           "success"
         );
       }
       return;
     }
 
+    pushHistory();
     let nextSel = selectedIds;
     if (e.shiftKey) {
       nextSel = selectedIds.includes(node.id)
@@ -688,25 +925,10 @@ export function DiagramPanel() {
       const totalOffset = baseAutoOffset + (edge.bend ?? 0);
       const cx = (a.x + b.x) / 2 + nx * totalOffset;
       const cy = (a.y + b.y) / 2 + ny * totalOffset;
-      const t = edge.labelPos ?? (n <= 2 ? 0.5 : 0.36 + ((idx % 3) * 0.14));
+      const t = edge.labelPos ?? (n <= 2 ? 0.5 : 0.36 + (idx % 3) * 0.14);
       const mid = quadPoint(a.x, a.y, cx, cy, b.x, b.y, t);
       const handle = quadPoint(a.x, a.y, cx, cy, b.x, b.y, 0.5);
-      edgeGeometry.push({
-        edge,
-        x1: a.x,
-        y1: a.y,
-        cx,
-        cy,
-        x2: b.x,
-        y2: b.y,
-        nx,
-        ny,
-        baseAutoOffset,
-        midX: mid.x,
-        midY: mid.y,
-        handleX: handle.x,
-        handleY: handle.y,
-      });
+      edgeGeometry.push({ edge, x1: a.x, y1: a.y, cx, cy, x2: b.x, y2: b.y, nx, ny, baseAutoOffset, midX: mid.x, midY: mid.y, handleX: handle.x, handleY: handle.y });
 
       if (edge.bundleGroup) {
         const bKey = `${pk}::${edge.bundleGroup}`;
@@ -724,20 +946,10 @@ export function DiagramPanel() {
       const bundleName = bKey.split("::").pop() ?? "LACP";
       const avgX = bucket.points.reduce((s, p) => s + p.x, 0) / bucket.points.length;
       const avgY = bucket.points.reduce((s, p) => s + p.y, 0) / bucket.points.length;
-      const maxDist = Math.max(
-        ...bucket.points.map((p) => Math.hypot(p.x - avgX, p.y - avgY))
-      );
+      const maxDist = Math.max(...bucket.points.map((p) => Math.hypot(p.x - avgX, p.y - avgY)));
       const span = Math.max(54, maxDist * 2 + 34);
       const angleDeg = (Math.atan2(ny, nx) * 180) / Math.PI;
-      bundleOverlays.push({
-        key: bKey,
-        label: `LACP · ${bundleName} (${bucket.points.length}×)`,
-        cx: avgX,
-        cy: avgY,
-        angleDeg,
-        span,
-        color: bucket.color,
-      });
+      bundleOverlays.push({ key: bKey, label: `LACP · ${bundleName} (${bucket.points.length}×)`, cx: avgX, cy: avgY, angleDeg, span, color: bucket.color });
     }
   }
 
@@ -750,21 +962,40 @@ export function DiagramPanel() {
 
   return (
     <div className="h-full flex bg-vault-bg overflow-hidden text-xs">
-      {/* Left Palette & Saved Diagrams */}
+      {/* Left Palette: Network + Electrical */}
       <div className="w-56 shrink-0 bg-vault-panel border-r border-vault-border flex flex-col overflow-hidden">
-        <div className="p-2.5 border-b border-vault-border space-y-2">
-          <div className="font-semibold text-slate-200">Add Switch / Device</div>
+        <div className="grid grid-cols-2 border-b border-vault-border text-[11px] font-medium">
+          <button
+            onClick={() => setPaletteTab("network")}
+            className={`flex items-center justify-center gap-1 py-2 border-b-2 transition ${
+              paletteTab === "network" ? "border-sky-400 text-sky-400 bg-sky-500/5" : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Network className="w-3.5 h-3.5" /> Network
+          </button>
+          <button
+            onClick={() => setPaletteTab("electrical")}
+            className={`flex items-center justify-center gap-1 py-2 border-b-2 transition ${
+              paletteTab === "electrical" ? "border-amber-400 text-amber-400 bg-amber-500/5" : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5" /> Electrical
+          </button>
+        </div>
+
+        <div className="p-2.5 border-b border-vault-border">
           <div className="grid grid-cols-2 gap-1.5">
-            {(Object.keys(DEVICE_META) as DeviceKind[]).map((k) => {
+            {(paletteTab === "network" ? NETWORK_DEVICES : ELECTRICAL_DEVICES).map((k) => {
               const m = DEVICE_META[k];
               return (
                 <button
                   key={k}
                   onClick={() => addNode(k)}
+                  title={m.name}
                   className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-vault-border hover:bg-vault-surface text-[10px] text-left text-slate-200"
                 >
                   <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: m.color }} />
-                  <span className="truncate">{m.short}</span>
+                  <span className="truncate font-medium">{m.short}</span>
                 </button>
               );
             })}
@@ -772,18 +1003,19 @@ export function DiagramPanel() {
         </div>
 
         <div className="p-2.5 border-b border-vault-border space-y-1.5">
-          <div className="font-semibold text-slate-200">Quick Templates</div>
+          <div className="font-semibold text-slate-200 text-[11px]">Templates</div>
           <button
             onClick={() => {
+              pushHistory();
               setCurrentId(null);
-              setName("3-Tier Switch Architecture");
+              setName("Network & Power Architecture");
               setNodes(STARTER_TEMPLATE.nodes);
               setEdges(STARTER_TEMPLATE.edges);
-              setTimeout(fitSheet, 20);
+              setTimeout(() => fitSheet(STARTER_TEMPLATE.nodes), 30);
             }}
             className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/15 text-sky-400 border border-sky-500/30 hover:bg-sky-500/25 font-medium"
           >
-            <Sparkles className="w-3.5 h-3.5" /> 3-Tier LACP Proposal
+            <Sparkles className="w-3.5 h-3.5" /> Network + Power Demo
           </button>
           <button
             onClick={generateFromSessions}
@@ -825,9 +1057,9 @@ export function DiagramPanel() {
         </div>
       </div>
 
-      {/* Center Canvas */}
+      {/* Center Auto-Scaling Canvas */}
       <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-        <div className="px-2.5 py-1.5 bg-vault-panel border-b border-vault-border flex items-center gap-2 flex-wrap">
+        <div className="px-2.5 py-1.5 bg-vault-panel border-b border-vault-border flex items-center gap-1.5 flex-wrap">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -836,49 +1068,46 @@ export function DiagramPanel() {
 
           <div className="flex items-center gap-0.5 p-0.5 bg-vault-bg rounded-lg border border-vault-border">
             <button
-              onClick={() => {
-                setTool("select");
-                setLinkStart(null);
-              }}
-              title="Mouse Select / Box Select (Shortcut: M)"
-              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium ${
-                tool === "select" ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-slate-200"
-              }`}
+              onClick={() => { setTool("select"); setLinkStart(null); }}
+              title="Mouse Select / Box Select (M)"
+              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium ${tool === "select" ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-slate-200"}`}
             >
               <MousePointer2 className="w-3.5 h-3.5" /> Mouse
               <kbd className="text-[9px] px-1 rounded bg-vault-surface border border-vault-border">M</kbd>
             </button>
             <button
-              onClick={() => {
-                setTool("hand");
-                setLinkStart(null);
-              }}
-              title="Hand Pan Tool (Shortcut: H)"
-              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium ${
-                tool === "hand" ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-slate-200"
-              }`}
+              onClick={() => { setTool("hand"); setLinkStart(null); }}
+              title="Hand Pan Tool (H)"
+              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium ${tool === "hand" ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-slate-200"}`}
             >
               <Hand className="w-3.5 h-3.5" /> Hand
               <kbd className="text-[9px] px-1 rounded bg-vault-surface border border-vault-border">H</kbd>
             </button>
             <button
               onClick={() => setTool("link")}
-              title="Cable / LACP Link Tool (Shortcut: C)"
-              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium ${
-                tool === "link" ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-slate-200"
-              }`}
+              title="Cable / Power / LACP Link Tool (C)"
+              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium ${tool === "link" ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-slate-200"}`}
             >
               <Link2 className="w-3.5 h-3.5" /> Cable
               <kbd className="text-[9px] px-1 rounded bg-vault-surface border border-vault-border">C</kbd>
             </button>
           </div>
 
+          <button onClick={undo} disabled={past.length === 0} title="Undo (Ctrl+Z)" className="p-1.5 rounded hover:bg-vault-surface text-slate-300 disabled:opacity-30">
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button onClick={redo} disabled={future.length === 0} title="Redo (Ctrl+Y)" className="p-1.5 rounded hover:bg-vault-surface text-slate-300 disabled:opacity-30">
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+          <button onClick={() => setSelectedIds(nodes.map((n) => n.id))} title="Select All (Ctrl+A)" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
+            <CheckSquare className="w-3.5 h-3.5" />
+          </button>
           <button
-            onClick={() => setSelectedIds(nodes.map((n) => n.id))}
-            title="Select All Devices (Ctrl+A)"
-            className="flex items-center gap-1 px-2 py-1 rounded-lg border border-vault-border hover:bg-vault-surface text-[11px] text-slate-300"
+            onClick={() => setSnapGrid((v) => !v)}
+            title="Toggle Snap to Grid"
+            className={`px-2 py-1 rounded border text-[10px] font-medium ${snapGrid ? "border-sky-500/40 bg-sky-500/15 text-sky-300" : "border-vault-border text-slate-400"}`}
           >
-            <CheckSquare className="w-3.5 h-3.5" /> All
+            Snap
           </button>
 
           <div className="flex items-center gap-0.5 p-0.5 bg-vault-bg rounded-lg border border-vault-border" title="Project Proposal Filter">
@@ -887,9 +1116,7 @@ export function DiagramPanel() {
               <button
                 key={mode}
                 onClick={() => setProposalFilter(mode)}
-                className={`px-2 py-0.5 rounded text-[10px] capitalize font-medium ${
-                  proposalFilter === mode ? "bg-emerald-500/20 text-emerald-300" : "text-slate-400 hover:text-slate-200"
-                }`}
+                className={`px-1.5 py-0.5 rounded text-[10px] capitalize font-medium ${proposalFilter === mode ? "bg-emerald-500/20 text-emerald-300" : "text-slate-400 hover:text-slate-200"}`}
               >
                 {mode}
               </button>
@@ -897,50 +1124,29 @@ export function DiagramPanel() {
           </div>
 
           <div className="flex items-center gap-1 ml-auto">
-            <button
-              onClick={() => setZoom((z) => Math.max(0.2, Number((z - 0.1).toFixed(2))))}
-              title="Zoom Out"
-              className="p-1.5 rounded hover:bg-vault-surface text-slate-300"
-            >
+            <button onClick={() => setZoom((z) => Math.max(0.18, Number((z - 0.1).toFixed(2))))} title="Zoom Out" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
-            <span className="text-[10px] font-mono w-9 text-center text-slate-400">
-              {Math.round(zoom * 100)}%
-            </span>
-            <button
-              onClick={() => setZoom((z) => Math.min(3, Number((z + 0.1).toFixed(2))))}
-              title="Zoom In"
-              className="p-1.5 rounded hover:bg-vault-surface text-slate-300"
-            >
+            <span className="text-[10px] font-mono w-9 text-center text-slate-400">{Math.round(zoom * 100)}%</span>
+            <button onClick={() => setZoom((z) => Math.min(3, Number((z + 0.1).toFixed(2))))} title="Zoom In" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
-            <button
-              onClick={fitSheet}
-              title="Fit Diagram to Screen"
-              className="p-1.5 rounded hover:bg-vault-surface text-slate-300"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
+            <button onClick={() => fitSheet()} title="Auto-Fit All Devices" className="flex items-center gap-1 px-2 py-1 rounded border border-vault-border hover:bg-vault-surface text-[10px] text-slate-200">
+              <Maximize2 className="w-3 h-3" /> Fit
             </button>
             <button
               onClick={() => {
                 void navigator.clipboard.writeText(buildMermaid({ nodes, edges }));
                 pushToast("Copied Mermaid chart syntax", "success");
               }}
-              title="Copy Mermaid flowchart"
               className="flex items-center gap-1 px-2 py-1.5 rounded-lg border border-vault-border hover:bg-vault-surface text-slate-200"
             >
-              <Copy className="w-3.5 h-3.5" /> Mermaid
+              <Copy className="w-3.5 h-3.5" />
             </button>
-            <button
-              onClick={() => void exportSvg()}
-              className="flex items-center gap-1 px-2 py-1.5 rounded-lg border border-vault-border hover:bg-vault-surface text-slate-200"
-            >
+            <button onClick={() => void exportSvg()} title="Export SVG" className="flex items-center gap-1 px-2 py-1.5 rounded-lg border border-vault-border hover:bg-vault-surface text-slate-200">
               <Download className="w-3.5 h-3.5" /> SVG
             </button>
-            <button
-              onClick={() => void saveDiagram()}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold"
-            >
+            <button onClick={() => void saveDiagram()} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold">
               <Save className="w-3.5 h-3.5" /> Save
             </button>
           </div>
@@ -966,26 +1172,15 @@ export function DiagramPanel() {
             </select>
             <label className="flex items-center gap-1 text-slate-300">
               Uplinks:
-              <select
-                value={linkCount}
-                onChange={(e) => setLinkCount(Number(e.target.value))}
-                className="bg-vault-bg border border-vault-border rounded px-1.5 py-0.5"
-              >
+              <select value={linkCount} onChange={(e) => setLinkCount(Number(e.target.value))} className="bg-vault-bg border border-vault-border rounded px-1.5 py-0.5">
                 {[1, 2, 3, 4, 6, 8].map((n) => (
-                  <option key={n} value={n}>
-                    {n}×
-                  </option>
+                  <option key={n} value={n}>{n}×</option>
                 ))}
               </select>
             </label>
             <label className="flex items-center gap-1 text-slate-300">
-              LACP / Bundle:
-              <input
-                value={linkBundle}
-                onChange={(e) => setLinkBundle(e.target.value)}
-                placeholder="Po1"
-                className="w-16 bg-vault-bg border border-vault-border rounded px-1.5 py-0.5 font-mono"
-              />
+              LACP:
+              <input value={linkBundle} onChange={(e) => setLinkBundle(e.target.value)} placeholder="Po1" className="w-16 bg-vault-bg border border-vault-border rounded px-1.5 py-0.5 font-mono" />
             </label>
             <div className="flex items-center gap-1">
               {CABLE_COLORS.map((col) => (
@@ -993,9 +1188,7 @@ export function DiagramPanel() {
                   key={col}
                   type="button"
                   onClick={() => setLinkColor(col)}
-                  className={`w-4 h-4 rounded-full border-2 ${
-                    linkColor === col ? "border-white scale-110" : "border-transparent"
-                  }`}
+                  className={`w-4 h-4 rounded-full border-2 ${linkColor === col ? "border-white scale-110" : "border-transparent"}`}
                   style={{ backgroundColor: col }}
                 />
               ))}
@@ -1003,7 +1196,7 @@ export function DiagramPanel() {
           </div>
         )}
 
-        {/* Spacious 2400×1600 Interactive SVG Canvas */}
+        {/* Auto-Scaling Canvas */}
         <div
           ref={canvasBoxRef}
           onMouseDown={handleCanvasMouseDown}
@@ -1012,18 +1205,16 @@ export function DiagramPanel() {
           onMouseLeave={handleCanvasMouseUp}
           onWheel={(e) => {
             e.preventDefault();
-            setZoom((z) => Math.min(3, Math.max(0.2, Number((z + (e.deltaY < 0 ? 0.08 : -0.08)).toFixed(2)))));
+            setZoom((z) => Math.min(3, Math.max(0.18, Number((z + (e.deltaY < 0 ? 0.08 : -0.08)).toFixed(2)))));
           }}
           style={{ backgroundColor: "var(--v-canvas)" }}
-          className={`flex-1 overflow-hidden relative ${
-            tool === "hand" ? (panning ? "cursor-grabbing" : "cursor-grab") : "cursor-default"
-          }`}
+          className={`flex-1 overflow-hidden relative ${tool === "hand" ? (panning ? "cursor-grabbing" : "cursor-grab") : "cursor-default"}`}
         >
           <svg
             ref={svgRef}
-            width={SHEET_W}
-            height={SHEET_H}
-            viewBox={`0 0 ${SHEET_W} ${SHEET_H}`}
+            width={sheetW}
+            height={sheetH}
+            viewBox={`0 0 ${sheetW} ${sheetH}`}
             xmlns="http://www.w3.org/2000/svg"
             style={{
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
@@ -1036,47 +1227,25 @@ export function DiagramPanel() {
                 <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#334155" strokeOpacity="0.28" strokeWidth="0.8" />
               </pattern>
             </defs>
-            <rect width={SHEET_W} height={SHEET_H} fill="#0b1120" />
-            <rect width={SHEET_W} height={SHEET_H} fill="url(#grid)" />
-            <rect
-              x="4"
-              y="4"
-              width={SHEET_W - 8}
-              height={SHEET_H - 8}
-              fill="none"
-              stroke="#334155"
-              strokeWidth="2"
-              strokeDasharray="10 6"
-            />
+            <rect width={sheetW} height={sheetH} fill="#0b1120" />
+            <rect width={sheetW} height={sheetH} fill="url(#grid)" />
 
-            {/* Bendable Curved Non-Overlapping Cables */}
+            {/* Cables */}
             {edgeGeometry.map(({ edge, x1, y1, cx, cy, x2, y2, nx, ny, baseAutoOffset, midX, midY, handleX, handleY }) => {
               const meta = LINK_META[edge.kind];
               const strokeColor = edge.color || meta.color;
               const active = edge.id === selectedEdgeId;
               const prop = PROPOSAL_META[edge.proposal ?? "existing"];
-              const dash =
-                edge.proposal === "proposed" || edge.proposal === "upgrade"
-                  ? prop.dash
-                  : meta.dash;
-              const labelW = Math.max(44, edge.label.length * 7.6 + 16);
+              const dash = edge.proposal === "proposed" || edge.proposal === "upgrade" ? prop.dash : meta.dash;
+              const labelW = Math.max(46, edge.label.length * 7.8 + 16);
               return (
                 <g
                   key={edge.id}
                   onMouseDown={(ev) => ev.stopPropagation()}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    setSelectedEdgeId(edge.id);
-                    setSelectedIds([]);
-                  }}
+                  onClick={(ev) => { ev.stopPropagation(); setSelectedEdgeId(edge.id); setSelectedIds([]); }}
                   style={{ cursor: "pointer" }}
                 >
-                  <path
-                    d={`M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth={16}
-                  />
+                  <path d={`M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`} fill="none" stroke="transparent" strokeWidth={18} />
                   <path
                     d={`M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`}
                     fill="none"
@@ -1087,175 +1256,76 @@ export function DiagramPanel() {
                   />
                   {edge.label && (
                     <g>
-                      <rect
-                        x={midX - labelW / 2}
-                        y={midY - 11}
-                        width={labelW}
-                        height={21}
-                        rx={5}
-                        fill="#0b1120"
-                        stroke={active ? "#facc15" : strokeColor}
-                        strokeWidth={active ? 1.5 : 1.1}
-                      />
-                      <text
-                        x={midX}
-                        y={midY + 3.5}
-                        textAnchor="middle"
-                        fill="#f8fafc"
-                        fontSize="11.5"
-                        fontWeight="600"
-                        fontFamily="Consolas, monospace"
-                      >
+                      <rect x={midX - labelW / 2} y={midY - 11} width={labelW} height={22} rx={6} fill="#0b1120" stroke={active ? "#facc15" : strokeColor} strokeWidth={active ? 1.6 : 1.1} />
+                      <text x={midX} y={midY + 4} textAnchor="middle" fill="#f8fafc" fontSize="11.5" fontWeight="700" fontFamily="Consolas, monospace">
                         {edge.label}
                       </text>
                     </g>
                   )}
-
-                  {/* Draggable Cable Bend Handle on selected cable */}
                   {active && (
                     <g
                       style={{ cursor: "grab" }}
                       onMouseDown={(ev) => {
                         ev.stopPropagation();
-                        setBendingEdge({
-                          edgeId: edge.id,
-                          ax: x1,
-                          ay: y1,
-                          bx: x2,
-                          by: y2,
-                          nx,
-                          ny,
-                          baseAutoOffset,
-                        });
+                        pushHistory();
+                        setBendingEdge({ edgeId: edge.id, ax: x1, ay: y1, bx: x2, by: y2, nx, ny, baseAutoOffset });
                       }}
                     >
-                      <circle cx={handleX} cy={handleY} r={11} fill="#facc15" fillOpacity={0.25} />
-                      <circle cx={handleX} cy={handleY} r={6} fill="#facc15" stroke="#0b1120" strokeWidth={2} />
+                      <circle cx={handleX} cy={handleY} r={12} fill="#facc15" fillOpacity={0.28} />
+                      <circle cx={handleX} cy={handleY} r={6.5} fill="#facc15" stroke="#0b1120" strokeWidth={2} />
                     </g>
                   )}
                 </g>
               );
             })}
 
-            {/* Dotted LACP / Port-Channel Bundle Capsule Overlays */}
+            {/* Dotted LACP Capsule Boxes */}
             {bundleOverlays.map((b) => (
               <g key={b.key} style={{ pointerEvents: "none" }}>
-                <rect
-                  x={b.cx - b.span / 2}
-                  y={b.cy - 20}
-                  width={b.span}
-                  height={40}
-                  rx={20}
-                  fill="none"
-                  stroke={b.color}
-                  strokeWidth={2}
-                  strokeDasharray="6 5"
-                  transform={`rotate(${b.angleDeg}, ${b.cx}, ${b.cy})`}
-                />
-                <rect
-                  x={b.cx - b.label.length * 4 - 10}
-                  y={b.cy - 40}
-                  width={b.label.length * 8 + 20}
-                  height={20}
-                  rx={10}
-                  fill="#0b1120"
-                  stroke={b.color}
-                  strokeWidth={1.3}
-                />
-                <text
-                  x={b.cx}
-                  y={b.cy - 26.5}
-                  textAnchor="middle"
-                  fill={b.color}
-                  fontSize="11"
-                  fontWeight="bold"
-                  fontFamily="Segoe UI, sans-serif"
-                >
+                <rect x={b.cx - b.span / 2} y={b.cy - 20} width={b.span} height={40} rx={20} fill="none" stroke={b.color} strokeWidth={2} strokeDasharray="6 5" transform={`rotate(${b.angleDeg}, ${b.cx}, ${b.cy})`} />
+                <rect x={b.cx - b.label.length * 4 - 10} y={b.cy - 40} width={b.label.length * 8 + 20} height={20} rx={10} fill="#0b1120" stroke={b.color} strokeWidth={1.3} />
+                <text x={b.cx} y={b.cy - 26.5} textAnchor="middle" fill={b.color} fontSize="11" fontWeight="bold" fontFamily="Segoe UI, sans-serif">
                   {b.label}
                 </text>
               </g>
             ))}
 
-            {/* Switch / Device Nodes */}
+            {/* Network & Electrical Device Nodes with Vector Glyphs */}
             {visibleNodes.map((n) => {
               const m = DEVICE_META[n.kind];
               const active = selectedIds.includes(n.id) || n.id === linkStart;
               const prop = PROPOSAL_META[n.proposal ?? "existing"];
               const borderColor = active ? "#facc15" : prop.stroke || m.color;
+              const subLine = m.electrical ? (n.power || n.model) : (n.ip || n.model);
               return (
                 <g
                   key={n.id}
-                  transform={`translate(${n.x - 76}, ${n.y - 32})`}
+                  transform={`translate(${n.x - 80}, ${n.y - 35})`}
                   opacity={n.proposal === "remove" ? 0.55 : 1}
-                  style={{
-                    cursor: tool === "hand" ? "grab" : tool === "link" ? "crosshair" : "move",
-                  }}
+                  style={{ cursor: tool === "hand" ? "grab" : tool === "link" ? "crosshair" : "move" }}
                   onMouseDown={(ev) => handleNodeMouseDown(ev, n)}
                 >
-                  <rect
-                    width={152}
-                    height={64}
-                    rx={11}
-                    fill={m.bg}
-                    stroke={borderColor}
-                    strokeWidth={active ? 2.8 : 1.8}
-                    strokeDasharray={prop.dash}
-                  />
-                  <rect width={42} height={17} x={7} y={7} rx={4} fill={m.color} fillOpacity={0.22} />
-                  <text
-                    x={28}
-                    y={19}
-                    textAnchor="middle"
-                    fill={m.color}
-                    fontSize="9.5"
-                    fontWeight="bold"
-                    fontFamily="Segoe UI, sans-serif"
-                  >
+                  <rect width={160} height={70} rx={12} fill={m.bg} stroke={borderColor} strokeWidth={active ? 2.8 : 1.8} strokeDasharray={prop.dash} />
+                  <g transform="translate(9, 8)">
+                    <DeviceGlyph kind={n.kind} color={m.color} />
+                  </g>
+                  <rect width={40} height={16} x={29} y={8} rx={4} fill={m.color} fillOpacity={0.2} />
+                  <text x={49} y={19.5} textAnchor="middle" fill={m.color} fontSize="9" fontWeight="bold" fontFamily="Segoe UI, sans-serif">
                     {m.short}
                   </text>
-                  <text
-                    x={145}
-                    y={19}
-                    textAnchor="end"
-                    fill="#cbd5e1"
-                    fontSize="9.5"
-                    fontFamily="Consolas, monospace"
-                  >
-                    {n.ports}
+                  <text x={152} y={19.5} textAnchor="end" fill="#cbd5e1" fontSize="9.5" fontFamily="Consolas, monospace">
+                    {m.electrical ? (n.power ?? "") : n.ports}
                   </text>
-                  <text
-                    x={76}
-                    y={39}
-                    textAnchor="middle"
-                    fill="#f8fafc"
-                    fontSize="13"
-                    fontWeight="bold"
-                    fontFamily="Segoe UI, sans-serif"
-                  >
+                  <text x={80} y={42} textAnchor="middle" fill="#f8fafc" fontSize="13.5" fontWeight="bold" fontFamily="Segoe UI, sans-serif">
                     {n.label}
                   </text>
-                  <text
-                    x={76}
-                    y={55}
-                    textAnchor="middle"
-                    fill="#e2e8f0"
-                    fontSize="10.5"
-                    fontFamily="Consolas, monospace"
-                  >
-                    {n.ip || n.model}
+                  <text x={80} y={59} textAnchor="middle" fill="#e2e8f0" fontSize="10.5" fontFamily="Consolas, monospace">
+                    {subLine}
                   </text>
-
                   {prop.badge && (
-                    <g transform="translate(108, -10)">
-                      <rect width={40} height={16} rx={8} fill={prop.stroke} />
-                      <text
-                        x={20}
-                        y={11.5}
-                        textAnchor="middle"
-                        fill="#0f172a"
-                        fontSize="8.8"
-                        fontWeight="bold"
-                      >
+                    <g transform="translate(114, -10)">
+                      <rect width={42} height={16} rx={8} fill={prop.stroke} />
+                      <text x={21} y={11.5} textAnchor="middle" fill="#0f172a" fontSize="8.8" fontWeight="bold">
                         {prop.badge}
                       </text>
                     </g>
@@ -1281,18 +1351,18 @@ export function DiagramPanel() {
 
         <div className="px-3 py-1.5 bg-vault-panel border-t border-vault-border flex items-center justify-between gap-3 text-[10px] text-slate-400 flex-wrap">
           <div className="flex items-center gap-3 flex-wrap">
-            <span>Sheet: {SHEET_W}×{SHEET_H}</span>
+            <span>Auto-Sheet: {sheetW}×{sheetH}</span>
             <span className="text-emerald-400 font-semibold">{newCount} Proposed</span>
             <span className="text-amber-400 font-semibold">{chgCount} Upgrade</span>
             <span className="text-rose-400 font-semibold">{remCount} Remove</span>
-            <span>• Click a cable & drag the yellow dot to bend</span>
-            <span>• M / H / C / Ctrl+A</span>
+            <span>• Shortcuts: M / H / C / Ctrl+Z / Ctrl+D / Ctrl+A</span>
           </div>
           {selectedIds.length > 1 && (
             <div className="flex items-center gap-2 text-amber-400">
               <span>{selectedIds.length} selected</span>
               <button
                 onClick={() => {
+                  pushHistory();
                   const idSet = new Set(selectedIds);
                   setNodes((p) => p.filter((n) => !idSet.has(n.id)));
                   setEdges((p) => p.filter((ed) => !idSet.has(ed.from) && !idSet.has(ed.to)));
@@ -1316,6 +1386,7 @@ export function DiagramPanel() {
                 <span className="font-semibold text-slate-100">Device Inspector</span>
                 <button
                   onClick={() => {
+                    pushHistory();
                     setNodes((p) => p.filter((x) => x.id !== selectedNode.id));
                     setEdges((p) => p.filter((e) => e.from !== selectedNode.id && e.to !== selectedNode.id));
                     setSelectedIds([]);
@@ -1330,7 +1401,8 @@ export function DiagramPanel() {
                 [
                   ["Label / Hostname", "label"],
                   ["IP Address", "ip"],
-                  ["Model / Role", "model"],
+                  ["Model / Rating", "model"],
+                  ["Power / Load (e.g. 6kVA, 16A)", "power"],
                   ["VLANs", "vlans"],
                   ["Ports", "ports"],
                 ] as const
@@ -1338,7 +1410,7 @@ export function DiagramPanel() {
                 <div key={key}>
                   <label className="block text-[10px] text-slate-400 mb-0.5">{lbl}</label>
                   <input
-                    value={selectedNode[key]}
+                    value={selectedNode[key] ?? ""}
                     onChange={(e) =>
                       setNodes((p) =>
                         p.map((n) => (n.id === selectedNode.id ? { ...n, [key]: e.target.value } : n))
@@ -1355,35 +1427,15 @@ export function DiagramPanel() {
                   value={selectedNode.proposal ?? "existing"}
                   onChange={(e) =>
                     setNodes((p) =>
-                      p.map((n) =>
-                        n.id === selectedNode.id
-                          ? { ...n, proposal: e.target.value as ProposalState }
-                          : n
-                      )
+                      p.map((n) => (n.id === selectedNode.id ? { ...n, proposal: e.target.value as ProposalState } : n))
                     )
                   }
                   className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs"
                 >
                   {(Object.keys(PROPOSAL_META) as ProposalState[]).map((k) => (
-                    <option key={k} value={k}>
-                      {PROPOSAL_META[k].label}
-                    </option>
+                    <option key={k} value={k}>{PROPOSAL_META[k].label}</option>
                   ))}
                 </select>
-              </div>
-
-              <div>
-                <label className="block text-[10px] text-slate-400 mb-0.5">Notes</label>
-                <textarea
-                  rows={2}
-                  value={selectedNode.notes}
-                  onChange={(e) =>
-                    setNodes((p) =>
-                      p.map((n) => (n.id === selectedNode.id ? { ...n, notes: e.target.value } : n))
-                    )
-                  }
-                  className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs resize-none"
-                />
               </div>
 
               <div>
@@ -1392,18 +1444,14 @@ export function DiagramPanel() {
                   value={selectedNode.sessionId ?? ""}
                   onChange={(e) =>
                     setNodes((p) =>
-                      p.map((n) =>
-                        n.id === selectedNode.id ? { ...n, sessionId: e.target.value || null } : n
-                      )
+                      p.map((n) => (n.id === selectedNode.id ? { ...n, sessionId: e.target.value || null } : n))
                     )
                   }
                   className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs"
                 >
                   <option value="">None</option>
                   {sessions.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.protocol})
-                    </option>
+                    <option key={s.id} value={s.id}>{s.name} ({s.protocol})</option>
                   ))}
                 </select>
               </div>
@@ -1422,9 +1470,10 @@ export function DiagramPanel() {
           {selectedEdge && (
             <>
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-100">Cable / LACP Link</span>
+                <span className="font-semibold text-slate-100">Cable / Power Link</span>
                 <button
                   onClick={() => {
+                    pushHistory();
                     setEdges((p) => p.filter((x) => x.id !== selectedEdge.id));
                     setSelectedEdgeId(null);
                   }}
@@ -1434,18 +1483,15 @@ export function DiagramPanel() {
                 </button>
               </div>
               <div>
-                <label className="block text-[10px] text-slate-400 mb-0.5">Port / Trunk Label</label>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Cable Label</label>
                 <input
                   value={selectedEdge.label}
                   onChange={(e) =>
-                    setEdges((p) =>
-                      p.map((x) => (x.id === selectedEdge.id ? { ...x, label: e.target.value } : x))
-                    )
+                    setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, label: e.target.value } : x)))
                   }
                   className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs font-mono"
                 />
               </div>
-
               <div>
                 <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
                   <span>Cable Bend / Angle</span>
@@ -1453,21 +1499,16 @@ export function DiagramPanel() {
                 </div>
                 <input
                   type="range"
-                  min={-360}
-                  max={360}
+                  min={-500}
+                  max={500}
                   step={5}
                   value={selectedEdge.bend ?? 0}
                   onChange={(e) =>
-                    setEdges((p) =>
-                      p.map((x) =>
-                        x.id === selectedEdge.id ? { ...x, bend: Number(e.target.value) } : x
-                      )
-                    )
+                    setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, bend: Number(e.target.value) } : x)))
                   }
                   className="w-full accent-sky-400"
                 />
               </div>
-
               <div>
                 <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
                   <span>Label Position</span>
@@ -1480,34 +1521,19 @@ export function DiagramPanel() {
                   step={1}
                   value={Math.round((selectedEdge.labelPos ?? 0.5) * 100)}
                   onChange={(e) =>
-                    setEdges((p) =>
-                      p.map((x) =>
-                        x.id === selectedEdge.id
-                          ? { ...x, labelPos: Number(e.target.value) / 100 }
-                          : x
-                      )
-                    )
+                    setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, labelPos: Number(e.target.value) / 100 } : x)))
                   }
                   className="w-full accent-sky-400"
                 />
               </div>
-
               <div>
-                <label className="block text-[10px] text-slate-400 mb-0.5">
-                  LACP / Bundle Group (dotted box)
-                </label>
+                <label className="block text-[10px] text-slate-400 mb-0.5">LACP / Bundle Group</label>
                 <input
                   value={selectedEdge.bundleGroup ?? ""}
                   onChange={(e) =>
-                    setEdges((p) =>
-                      p.map((x) =>
-                        x.id === selectedEdge.id
-                          ? { ...x, bundleGroup: e.target.value || undefined }
-                          : x
-                      )
-                    )
+                    setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, bundleGroup: e.target.value || undefined } : x)))
                   }
-                  placeholder="e.g. Po1 (blank = single link)"
+                  placeholder="e.g. Po1"
                   className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs font-mono"
                 />
               </div>
@@ -1519,44 +1545,17 @@ export function DiagramPanel() {
                       key={col}
                       type="button"
                       onClick={() =>
-                        setEdges((p) =>
-                          p.map((x) => (x.id === selectedEdge.id ? { ...x, color: col } : x))
-                        )
+                        setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, color: col } : x)))
                       }
-                      className={`w-5 h-5 rounded-full border-2 ${
-                        (selectedEdge.color || LINK_META[selectedEdge.kind].color) === col
-                          ? "border-white scale-110"
-                          : "border-transparent"
-                      }`}
+                      className={`w-5 h-5 rounded-full border-2 ${(selectedEdge.color || LINK_META[selectedEdge.kind].color) === col ? "border-white scale-110" : "border-transparent"}`}
                       style={{ backgroundColor: col }}
                     />
                   ))}
                 </div>
               </div>
-              <div>
-                <label className="block text-[10px] text-slate-400 mb-0.5">Proposal Stage</label>
-                <select
-                  value={selectedEdge.proposal ?? "existing"}
-                  onChange={(e) =>
-                    setEdges((p) =>
-                      p.map((x) =>
-                        x.id === selectedEdge.id
-                          ? { ...x, proposal: e.target.value as ProposalState }
-                          : x
-                      )
-                    )
-                  }
-                  className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs"
-                >
-                  {(Object.keys(PROPOSAL_META) as ProposalState[]).map((k) => (
-                    <option key={k} value={k}>
-                      {PROPOSAL_META[k].label}
-                    </option>
-                  ))}
-                </select>
-              </div>
               <button
                 onClick={() => {
+                  pushHistory();
                   const bundle = selectedEdge.bundleGroup || "Po1";
                   const dup: DiagramEdge = {
                     ...selectedEdge,
@@ -1565,27 +1564,14 @@ export function DiagramPanel() {
                     label: `${selectedEdge.label}+`,
                   };
                   setEdges((p) =>
-                    p
-                      .map((x) => (x.id === selectedEdge.id ? { ...x, bundleGroup: bundle } : x))
-                      .concat(dup)
+                    p.map((x) => (x.id === selectedEdge.id ? { ...x, bundleGroup: bundle } : x)).concat(dup)
                   );
-                  pushToast(`Added parallel uplink into LACP ${bundle}`, "success");
+                  pushToast(`Added parallel link to ${bundle}`, "success");
                 }}
                 className="w-full py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold"
               >
-                + Add Parallel Uplink to Bundle
+                + Add Parallel Uplink
               </button>
-              <textarea
-                rows={2}
-                value={selectedEdge.comment ?? ""}
-                onChange={(e) =>
-                  setEdges((p) =>
-                    p.map((x) => (x.id === selectedEdge.id ? { ...x, comment: e.target.value } : x))
-                  )
-                }
-                placeholder="Link / cable comment..."
-                className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs resize-none"
-              />
             </>
           )}
         </div>

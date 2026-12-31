@@ -268,6 +268,26 @@ pub struct DiagramInput {
     pub data_json: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserCredItem {
+    pub id: String,
+    pub origin: String,
+    pub label: String,
+    pub username: String,
+    pub has_password: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BrowserCredInput {
+    pub id: Option<String>,
+    pub origin: String,
+    pub label: String,
+    pub username: String,
+    pub password: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct VaultBackup {
     pub format_version: u32,
