@@ -10,6 +10,7 @@ use crate::remote::vnc::VncManager;
 use crate::sessions::pty::SessionManager;
 use crate::sessions::ssh::SshManager;
 use crate::sessions::tunnels::TunnelManager;
+use crate::updater::PendingUpdateAsset;
 use crate::vault::crypto::VaultDek;
 use crate::vault::db::VaultDb;
 
@@ -23,6 +24,7 @@ pub struct AppState {
     pub ftp_server: Arc<FtpServerManager>,
     pub tftp_server: Arc<TftpServerManager>,
     pub vnc: Arc<VncManager>,
+    pending_update: RwLock<Option<PendingUpdateAsset>>,
     dek: RwLock<Option<VaultDek>>,
 }
 
@@ -39,6 +41,7 @@ impl AppState {
             ftp_server: Arc::new(FtpServerManager::default()),
             tftp_server: Arc::new(TftpServerManager::default()),
             vnc: Arc::new(VncManager::default()),
+            pending_update: RwLock::new(None),
             dek: RwLock::new(None),
         }
     }
@@ -67,6 +70,15 @@ impl AppState {
             .await
             .clone()
             .ok_or(AppError::VaultLocked)
+    }
+
+    pub async fn set_pending_update(&self, asset: Option<PendingUpdateAsset>) {
+        let mut guard = self.pending_update.write().await;
+        *guard = asset;
+    }
+
+    pub async fn get_pending_update(&self) -> Option<PendingUpdateAsset> {
+        self.pending_update.read().await.clone()
     }
 
     pub async fn close_all_runtime(&self) {

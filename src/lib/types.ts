@@ -288,9 +288,8 @@ export interface UpdateCheckResult {
   update_available: boolean;
   release_name: string;
   release_notes: string;
-  html_url: string;
   published_at: string;
-  asset_api_url: string | null;
+  has_installer: boolean;
   asset_name: string | null;
   asset_size: number | null;
 }

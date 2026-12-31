@@ -452,7 +452,7 @@ pub async fn save_text_file(path: String, content: String) -> AppResult<()> {
     Ok(())
 }
 
-// ─── GitHub Release Updater ──────────────────────────────────────────────────
+// ─── Software Updater ────────────────────────────────────────────────────────
 
 #[tauri::command]
 pub async fn get_app_version() -> AppResult<String> {
@@ -475,18 +475,27 @@ pub async fn save_github_token(state: State<'_, AppState>, token: String) -> App
 pub async fn check_for_updates(state: State<'_, AppState>) -> AppResult<UpdateCheckResult> {
     let dek = state.require_dek().await?;
     let token = state.db.get_github_token(&dek)?;
-    updater::check_latest_release(token).await
+    let (result, pending) = updater::check_latest_release(token).await?;
+    state.set_pending_update(pending).await;
+    Ok(result)
 }
 
 #[tauri::command]
-pub async fn download_update_installer(
-    state: State<'_, AppState>,
-    asset_api_url: String,
-    asset_name: String,
-) -> AppResult<String> {
+pub async fn download_update_installer(state: State<'_, AppState>) -> AppResult<String> {
     let dek = state.require_dek().await?;
     let token = state.db.get_github_token(&dek)?;
-    updater::download_and_launch_installer(asset_api_url, asset_name, token).await
+    let asset = match state.get_pending_update().await {
+        Some(a) => a,
+        None => {
+            let (_, pending) = updater::check_latest_release(token.clone()).await?;
+            let found = pending.ok_or_else(|| {
+                AppError::NotFound("No update package is currently available".into())
+            })?;
+            state.set_pending_update(Some(found.clone())).await;
+            found
+        }
+    };
+    updater::download_and_launch_installer(asset, token).await
 }
 
 // ─── Local Shells, Native SSH, Telnet & Serial ───────────────────────────────

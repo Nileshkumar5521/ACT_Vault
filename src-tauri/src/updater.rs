@@ -1,19 +1,35 @@
-use std::io::Write;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use url::Url;
+use zeroize::Zeroize;
 
 use crate::error::{AppError, AppResult};
 
-pub const GITHUB_OWNER: &str = "Nileshkumar5521";
-pub const GITHUB_REPO: &str = "ACT_Vault";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+mod cfg {
+    include!(concat!(env!("OUT_DIR"), "/update_cfg.rs"));
+}
+
+fn decode_bytes(data: &[u8], mask: &[u8]) -> String {
+    let mut raw: Vec<u8> = data
+        .iter()
+        .zip(mask.iter())
+        .map(|(b, k)| b ^ k)
+        .collect();
+    let s = String::from_utf8(raw.clone()).unwrap_or_default();
+    raw.zeroize();
+    s
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingUpdateAsset {
+    pub api_url: String,
+    pub name: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateCheckResult {
@@ -22,25 +38,23 @@ pub struct UpdateCheckResult {
     pub update_available: bool,
     pub release_name: String,
     pub release_notes: String,
-    pub html_url: String,
     pub published_at: String,
-    pub asset_api_url: Option<String>,
+    pub has_installer: bool,
     pub asset_name: Option<String>,
     pub asset_size: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
-struct GhRelease {
+struct ReleasePayload {
     tag_name: String,
     name: Option<String>,
     body: Option<String>,
-    html_url: String,
     published_at: Option<String>,
-    assets: Option<Vec<GhAsset>>,
+    assets: Option<Vec<ReleaseAsset>>,
 }
 
 #[derive(Debug, Deserialize)]
-struct GhAsset {
+struct ReleaseAsset {
     name: String,
     url: String,
     size: u64,
@@ -61,103 +75,187 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
     parse_semver(latest) > parse_semver(current)
 }
 
-/// Run curl with sensitive headers passed via stdin (`--config -`) so tokens never appear in argv.
-fn run_curl_json(url: &str, token: Option<&str>) -> AppResult<String> {
-    let mut cfg = format!(
-        "url = \"{}\"\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nheader = \"User-Agent: ACT-Vault/{}\"\n",
-        url.replace('"', ""),
-        CURRENT_VERSION
-    );
-    if let Some(tok) = token.filter(|s| !s.trim().is_empty()) {
-        let clean = tok.trim().replace('"', "");
-        cfg.push_str(&format!("header = \"Authorization: Bearer {clean}\"\n"));
+/// Remove any raw URLs or auto-generated changelog links from release notes shown in UI.
+pub fn sanitize_release_notes(raw: &str) -> String {
+    let mut kept = Vec::new();
+    for line in raw.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("full changelog") || lower.contains("http://") || lower.contains("https://") {
+            continue;
+        }
+        kept.push(line.trim_end());
     }
-
-    let mut cmd = Command::new("curl.exe");
-    cmd.args(["-sS", "-L", "--max-time", "15", "-w", "\n%{http_code}", "--config", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| AppError::Session(format!("Failed to invoke curl.exe: {e}")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(cfg.as_bytes())?;
-    }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::Session(format!("Update check failed: {}", err.trim())));
-    }
-
-    let raw = String::from_utf8_lossy(&output.stdout).into_owned();
-    let (body, code_str) = raw
-        .rsplit_once('\n')
-        .unwrap_or((raw.as_str(), "0"));
-    let code = code_str.trim().parse::<u16>().unwrap_or(0);
-    if code == 401 || code == 403 {
-        return Err(AppError::InvalidCredentials);
-    }
-    if code == 404 {
-        return Err(AppError::NotFound(
-            "No published GitHub release found yet (create a release with ACT_Vault_Setup.exe attached on GitHub)".into(),
-        ));
-    }
-    if code < 200 || code >= 300 {
-        return Err(AppError::Session(format!("GitHub API returned HTTP {code}")));
-    }
-    Ok(body.to_string())
+    kept.join("\n").trim().to_string()
 }
 
-pub async fn check_latest_release(token: Option<String>) -> AppResult<UpdateCheckResult> {
-    tokio::task::spawn_blocking(move || {
-        let url = format!(
-            "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
-        );
-        let body = run_curl_json(&url, token.as_deref())?;
-        let rel: GhRelease = serde_json::from_str(&body)
-            .map_err(|e| AppError::Session(format!("Invalid GitHub release JSON: {e}")))?;
+fn build_http_client(timeout_secs: u64) -> AppResult<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .user_agent(format!("ACT-Vault/{CURRENT_VERSION}"))
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .build()
+        .map_err(|_| AppError::Session("Unable to initialize update client".into()))
+}
 
-        let latest_clean = rel.tag_name.trim_start_matches(['v', 'V']).to_string();
-        let update_available = is_newer_version(&latest_clean, CURRENT_VERSION);
+fn build_feed_url() -> AppResult<String> {
+    if !cfg::UPDATE_CONFIGURED {
+        return Err(AppError::NotFound("Update service is not configured for this build".into()));
+    }
+    let mut host = decode_bytes(cfg::ENC_API_HOST.0, cfg::ENC_API_HOST.1);
+    let mut owner = decode_bytes(cfg::ENC_OWNER.0, cfg::ENC_OWNER.1);
+    let mut repo = decode_bytes(cfg::ENC_REPO.0, cfg::ENC_REPO.1);
+    let url = format!("https://{host}/repos/{owner}/{repo}/releases/latest");
+    host.zeroize();
+    owner.zeroize();
+    repo.zeroize();
+    Ok(url)
+}
 
-        let setup_asset = rel.assets.as_deref().and_then(|list| {
-            list.iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe") && a.name.to_ascii_lowercase().contains("setup"))
-                .or_else(|| list.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".exe")))
-        });
-
-        Ok(UpdateCheckResult {
-            current_version: CURRENT_VERSION.to_string(),
-            latest_version: latest_clean,
-            update_available,
-            release_name: rel.name.unwrap_or_else(|| rel.tag_name.clone()),
-            release_notes: rel.body.unwrap_or_default(),
-            html_url: rel.html_url,
-            published_at: rel.published_at.unwrap_or_default(),
-            asset_api_url: setup_asset.map(|a| a.url.clone()),
-            asset_name: setup_asset.map(|a| a.name.clone()),
-            asset_size: setup_asset.map(|a| a.size),
-        })
+fn is_allowed_download_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_lower = host.to_ascii_lowercase();
+    cfg::ENC_DL_HOSTS.iter().any(|(b, m)| {
+        let mut allowed = decode_bytes(b, m);
+        let matched = host_lower == allowed.to_ascii_lowercase();
+        allowed.zeroize();
+        matched
     })
-    .await
-    .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+async fn fetch_release_json(client: &reqwest::Client, url: &str, token: Option<&str>) -> AppResult<ReleasePayload> {
+    let mut accept = decode_bytes(cfg::ENC_ACCEPT.0, cfg::ENC_ACCEPT.1);
+    let mut ver_hdr = decode_bytes(cfg::ENC_VER_HDR.0, cfg::ENC_VER_HDR.1);
+    let mut ver_val = decode_bytes(cfg::ENC_VER_VAL.0, cfg::ENC_VER_VAL.1);
+
+    let mut last_err: Option<AppError> = None;
+    for attempt in 0..2 {
+        let mut req = client.get(url);
+        if !accept.is_empty() {
+            req = req.header("Accept", accept.as_str());
+        }
+        if !ver_hdr.is_empty() && !ver_val.is_empty() {
+            req = req.header(ver_hdr.as_str(), ver_val.as_str());
+        }
+        if let Some(tok) = token.filter(|s| !s.trim().is_empty()) {
+            req = req.bearer_auth(tok.trim());
+        }
+
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.as_u16() == 401 || status.as_u16() == 403 {
+                    accept.zeroize();
+                    ver_hdr.zeroize();
+                    ver_val.zeroize();
+                    return Err(AppError::Session("Update server rejected the request".into()));
+                }
+                if status.as_u16() == 404 {
+                    accept.zeroize();
+                    ver_hdr.zeroize();
+                    ver_val.zeroize();
+                    return Err(AppError::NotFound("No update package is currently available".into()));
+                }
+                if !status.is_success() {
+                    accept.zeroize();
+                    ver_hdr.zeroize();
+                    ver_val.zeroize();
+                    return Err(AppError::Session("Unable to check for updates right now".into()));
+                }
+                match resp.json::<ReleasePayload>().await {
+                    Ok(payload) => {
+                        accept.zeroize();
+                        ver_hdr.zeroize();
+                        ver_val.zeroize();
+                        return Ok(payload);
+                    }
+                    Err(_) => {
+                        last_err = Some(AppError::Session("Received invalid update metadata".into()));
+                    }
+                }
+            }
+            Err(_) => {
+                last_err = Some(AppError::Session(
+                    "Unable to reach the update server. Check your internet connection and try again.".into(),
+                ));
+            }
+        }
+
+        if attempt == 0 {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+        }
+    }
+
+    accept.zeroize();
+    ver_hdr.zeroize();
+    ver_val.zeroize();
+    Err(last_err.unwrap_or_else(|| AppError::Session("Unable to check for updates right now".into())))
+}
+
+pub async fn check_latest_release(
+    token: Option<String>,
+) -> AppResult<(UpdateCheckResult, Option<PendingUpdateAsset>)> {
+    let mut url = build_feed_url()?;
+    let client = build_http_client(15)?;
+    let rel = fetch_release_json(&client, &url, token.as_deref()).await;
+    url.zeroize();
+    let rel = rel?;
+
+    let latest_clean = rel.tag_name.trim_start_matches(['v', 'V']).to_string();
+    let update_available = is_newer_version(&latest_clean, CURRENT_VERSION);
+
+    let setup_asset = rel.assets.as_deref().and_then(|list| {
+        list.iter()
+            .find(|a| {
+                let n = a.name.to_ascii_lowercase();
+                n.ends_with(".exe") && n.contains("setup")
+            })
+            .or_else(|| list.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".exe")))
+    });
+
+    let pending = if update_available {
+        setup_asset
+            .filter(|a| is_allowed_download_url(&a.url))
+            .map(|a| PendingUpdateAsset {
+                api_url: a.url.clone(),
+                name: a.name.clone(),
+            })
+    } else {
+        None
+    };
+
+    let result = UpdateCheckResult {
+        current_version: CURRENT_VERSION.to_string(),
+        latest_version: latest_clean,
+        update_available,
+        release_name: rel.name.unwrap_or_else(|| rel.tag_name.clone()),
+        release_notes: sanitize_release_notes(rel.body.as_deref().unwrap_or("")),
+        published_at: rel.published_at.unwrap_or_default(),
+        has_installer: pending.is_some(),
+        asset_name: setup_asset.map(|a| a.name.clone()),
+        asset_size: setup_asset.map(|a| a.size),
+    };
+
+    Ok((result, pending))
 }
 
 pub async fn download_and_launch_installer(
-    asset_api_url: String,
-    asset_name: String,
+    asset: PendingUpdateAsset,
     token: Option<String>,
 ) -> AppResult<String> {
-    if !asset_api_url.starts_with("https://api.github.com/")
-        && !asset_api_url.starts_with("https://github.com/")
-    {
-        return Err(AppError::InvalidInput("Only GitHub release URLs are allowed".into()));
+    if !is_allowed_download_url(&asset.api_url) {
+        return Err(AppError::InvalidInput("Update source rejected".into()));
     }
-    let safe_name: String = asset_name
+
+    let safe_name: String = asset
+        .name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
         .collect();
@@ -166,48 +264,39 @@ pub async fn download_and_launch_installer(
     } else {
         safe_name
     });
-    let dest_str = dest.display().to_string();
 
-    tokio::task::spawn_blocking(move || {
-        let mut cfg = format!(
-            "url = \"{}\"\noutput = \"{}\"\nheader = \"Accept: application/octet-stream\"\nheader = \"User-Agent: ACT-Vault/{}\"\n",
-            asset_api_url.replace('"', ""),
-            dest.display().to_string().replace('\\', "/").replace('"', ""),
-            CURRENT_VERSION
-        );
-        if let Some(tok) = token.filter(|s| !s.trim().is_empty()) {
-            let clean = tok.trim().replace('"', "");
-            cfg.push_str(&format!("header = \"Authorization: Bearer {clean}\"\n"));
-        }
+    let client = build_http_client(180)?;
+    let mut req = client
+        .get(&asset.api_url)
+        .header("Accept", "application/octet-stream");
+    if let Some(tok) = token.filter(|s| !s.trim().is_empty()) {
+        req = req.bearer_auth(tok.trim());
+    }
 
-        let mut cmd = Command::new("curl.exe");
-        cmd.args(["-sS", "-L", "--fail", "--max-time", "180", "--config", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    let resp = req
+        .send()
+        .await
+        .map_err(|_| AppError::Session("Update download failed. Please check your connection.".into()))?;
+    if !resp.status().is_success() {
+        return Err(AppError::Session("Update download failed. Please try again later.".into()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|_| AppError::Session("Update download was interrupted. Please try again.".into()))?;
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| AppError::Session(format!("Failed to invoke curl.exe: {e}")))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(cfg.as_bytes())?;
-        }
-        let output = child.wait_with_output()?;
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            return Err(AppError::Session(format!("Download failed: {}", err.trim())));
-        }
+    if bytes.is_empty() {
+        return Err(AppError::Session("Downloaded update package was empty".into()));
+    }
 
-        Command::new(&dest)
-            .spawn()
-            .map_err(|e| AppError::Session(format!("Failed to launch installer: {e}")))?;
+    std::fs::write(&dest, &bytes)
+        .map_err(|_| AppError::Session("Could not save the update installer to temp folder".into()))?;
 
-        Ok(format!("Downloaded & launched {dest_str}"))
-    })
-    .await
-    .map_err(|e| AppError::Internal(e.to_string()))?
+    Command::new(&dest)
+        .spawn()
+        .map_err(|_| AppError::Session("Downloaded update, but failed to launch installer".into()))?;
+
+    Ok("Update downloaded and installer launched".to_string())
 }
 
 #[cfg(test)]
@@ -216,9 +305,24 @@ mod tests {
 
     #[test]
     fn semver_comparison_works() {
-        assert!(is_newer_version("0.7.0", "0.6.0"));
+        assert!(is_newer_version("0.7.2", "0.7.1"));
         assert!(is_newer_version("v1.0.0", "0.9.9"));
-        assert!(!is_newer_version("0.6.0", "0.6.0"));
-        assert!(!is_newer_version("0.5.9", "0.6.0"));
+        assert!(!is_newer_version("0.7.1", "0.7.1"));
+        assert!(!is_newer_version("0.5.9", "0.7.1"));
+    }
+
+    #[test]
+    fn sanitize_strips_urls_and_changelog() {
+        let raw = "Fixed TLS bug\nAdded dark theme\n**Full Changelog**: https://example.com/compare/a...b\nSee https://example.org";
+        assert_eq!(sanitize_release_notes(raw), "Fixed TLS bug\nAdded dark theme");
+    }
+
+    #[test]
+    fn feed_url_decodes_when_configured() {
+        if cfg::UPDATE_CONFIGURED {
+            let url = build_feed_url().expect("configured url");
+            assert!(url.starts_with("https://"));
+            assert!(url.ends_with("/releases/latest"));
+        }
     }
 }

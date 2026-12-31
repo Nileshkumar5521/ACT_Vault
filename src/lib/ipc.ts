@@ -144,14 +144,10 @@ export const api = {
   saveTextFile: (path: string, content: string) =>
     invoke<void>("save_text_file", { path, content }),
 
-  // Updates (GitHub Releases)
+  // Software Updates
   getAppVersion: () => invoke<string>("get_app_version"),
-  hasGithubToken: () => invoke<boolean>("has_github_token"),
-  saveGithubToken: (token: string) =>
-    invoke<void>("save_github_token", { token }),
   checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
-  downloadUpdateInstaller: (assetApiUrl: string, assetName: string) =>
-    invoke<string>("download_update_installer", { assetApiUrl, assetName }),
+  downloadUpdateInstaller: () => invoke<string>("download_update_installer"),
 
   // Terminals, SSH, Telnet & Serial
   listShells: () => invoke<ShellProfile[]>("list_shells"),

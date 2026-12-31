@@ -1,6 +1,6 @@
 [package]
 name = "act-vault"
-version = "0.7.1"
+version = "0.7.2"
 description = "ACT Vault — Secure cross-platform terminal, SFTP, SSH tunnel, macro, browser, and network toolkit"
 authors = ["ACT Vault"]
 edition = "2021"
@@ -51,6 +51,7 @@ cipher = "0.4"
 
 # Networking & URLs
 url = "2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 
 [profile.release]
 panic = "abort"

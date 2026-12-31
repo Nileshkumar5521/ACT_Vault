@@ -9,3 +9,5 @@ src-tauri/gen
 *.db
 release/
 data/
+src-tauri/updater.local.json
+.env.updater

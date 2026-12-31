@@ -126,7 +126,7 @@ export default function App() {
     void loadAuth();
   }, []);
 
-  // Automatically check public GitHub releases quietly after vault unlock (no token required!)
+  // Automatically check for software updates quietly after vault unlock and prompt if available
   useEffect(() => {
     if (!auth?.unlocked) return;
     let cancelled = false;
@@ -136,12 +136,13 @@ export default function App() {
         if (!cancelled && res) {
           setUpdateInfo(res);
           if (res.update_available) {
-            pushToast(`ACT Vault v${res.latest_version} update available`, "info");
+            setUpdateModalOpen(true);
+            pushToast(`Update found: v${res.latest_version} is ready to install`, "success");
           }
         }
       })
       .catch(() => {
-        // Silent background check (offline or no release published yet)
+        // Silent background check when offline or no update is published
       });
     return () => {
       cancelled = true;
@@ -1461,7 +1462,7 @@ export default function App() {
           )}
         </div>
         <div>
-          v0.7.1 • Tabs: {tabs.length} • Sessions: {sessions.length}
+          v0.7.2 • Tabs: {tabs.length} • Sessions: {sessions.length}
         </div>
       </footer>
 
@@ -1572,10 +1573,10 @@ export default function App() {
                 <ArrowUpCircle className="w-5 h-5 text-emerald-400 shrink-0" />
                 <div>
                   <h3 className="text-sm font-semibold text-slate-100">
-                    Update Available: v{updateInfo.latest_version}
+                    Update Found — v{updateInfo.latest_version}
                   </h3>
                   <p className="text-[11px] text-slate-400">
-                    Installed: v{updateInfo.current_version} • {updateInfo.release_name}
+                    A newer version is ready (installed: v{updateInfo.current_version}). Would you like to update now?
                   </p>
                 </div>
               </div>
@@ -1593,23 +1594,20 @@ export default function App() {
               </pre>
             )}
 
-            <div className="flex items-center justify-between gap-2 pt-1">
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
-                onClick={() => void api.openExternalUrl(updateInfo.html_url)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-vault-border text-slate-300 hover:bg-vault-surface"
+                onClick={() => setUpdateModalOpen(false)}
+                className="px-3.5 py-1.5 rounded-lg border border-vault-border text-slate-300 hover:bg-vault-surface"
               >
-                <ExternalLink className="w-3.5 h-3.5" /> View on GitHub
+                Later
               </button>
-              {updateInfo.asset_api_url && updateInfo.asset_name && (
+              {updateInfo.has_installer && (
                 <button
                   disabled={installingUpdate}
                   onClick={async () => {
                     setInstallingUpdate(true);
                     try {
-                      const msg = await api.downloadUpdateInstaller(
-                        updateInfo.asset_api_url!,
-                        updateInfo.asset_name!
-                      );
+                      const msg = await api.downloadUpdateInstaller();
                       pushToast(msg, "success");
                       setUpdateModalOpen(false);
                     } catch (err) {
@@ -1618,10 +1616,10 @@ export default function App() {
                       setInstallingUpdate(false);
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  {installingUpdate ? "Downloading..." : "Download & Install"}
+                  {installingUpdate ? "Downloading update..." : "Update Now"}
                 </button>
               )}
             </div>

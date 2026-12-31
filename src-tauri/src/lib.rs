@@ -100,7 +100,7 @@ pub fn run() {
             commands::upsert_diagram,
             commands::delete_diagram,
             commands::save_text_file,
-            // Updates (GitHub Releases)
+            // Software Updates
             commands::get_app_version,
             commands::has_github_token,
             commands::save_github_token,

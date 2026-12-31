@@ -1,15 +1,13 @@
 import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { Shield, Download, Server, Clock, Trash2, Palette, RefreshCw, ExternalLink } from "lucide-react";
+import { Shield, Download, Server, Clock, Trash2, Palette, RefreshCw } from "lucide-react";
 import { api, extractErrorMessage } from "../../lib/ipc";
 import { THEMES } from "../../lib/themes";
 import { useAppStore } from "../../stores/appStore";
 
 export function SettingsPanel() {
   const { auth, theme, setTheme, updateInfo, setUpdateInfo, loadAuth, pushToast } = useAppStore();
-  const [appVersion, setAppVersion] = useState("0.7.1");
-  const [hasGhToken, setHasGhToken] = useState(false);
-  const [ghTokenInput, setGhTokenInput] = useState("");
+  const [appVersion, setAppVersion] = useState("0.7.2");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [currentPw, setCurrentPw] = useState("");
@@ -37,7 +35,6 @@ export function SettingsPanel() {
   useEffect(() => {
     void loadKnownHosts();
     void api.getAppVersion().then(setAppVersion).catch(() => {});
-    void api.hasGithubToken().then(setHasGhToken).catch(() => {});
   }, []);
 
   const handleCheckUpdates = async () => {
@@ -58,13 +55,10 @@ export function SettingsPanel() {
   };
 
   const handleInstallUpdate = async () => {
-    if (!updateInfo?.asset_api_url || !updateInfo.asset_name) return;
+    if (!updateInfo?.has_installer) return;
     setDownloadingUpdate(true);
     try {
-      const msg = await api.downloadUpdateInstaller(
-        updateInfo.asset_api_url,
-        updateInfo.asset_name
-      );
+      const msg = await api.downloadUpdateInstaller();
       pushToast(msg, "success");
     } catch (err) {
       pushToast(extractErrorMessage(err), "error");
@@ -130,14 +124,14 @@ export function SettingsPanel() {
       <div className="bg-vault-panel border border-vault-border rounded-xl p-5 space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="font-semibold text-sm text-slate-100 flex items-center gap-2">
-            <RefreshCw className="w-4 h-4 text-sky-400" /> Software Updates (GitHub Releases)
+            <RefreshCw className="w-4 h-4 text-sky-400" /> Software Updates
           </div>
           <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-vault-bg border border-vault-border text-slate-300">
             Current: v{appVersion}
           </span>
         </div>
         <p className="text-slate-400">
-          Automatically checks <span className="font-mono text-slate-300">github.com/Nileshkumar5521/ACT_Vault</span> for new releases — <span className="text-emerald-400 font-medium">no token required</span> for public repos.
+          ACT Vault automatically checks for updates in the background when unlocked and notifies you when a newer version is ready.
         </p>
         <div className="flex items-center gap-2 flex-wrap">
           <button
@@ -148,77 +142,30 @@ export function SettingsPanel() {
             <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
             {checkingUpdate ? "Checking..." : "Check for Updates"}
           </button>
-          <button
-            onClick={() =>
-              void api.openExternalUrl("https://github.com/Nileshkumar5521/ACT_Vault/releases")
-            }
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-vault-border hover:bg-vault-surface text-slate-200"
-          >
-            <ExternalLink className="w-3.5 h-3.5" /> Open Releases
-          </button>
         </div>
-        <details className="text-[11px] text-slate-400">
-          <summary className="cursor-pointer hover:text-slate-200">
-            Optional: GitHub Token (only needed if repo is private again)
-          </summary>
-          <div className="flex items-center gap-2 flex-wrap mt-2">
-            <input
-              type="password"
-              value={ghTokenInput}
-              onChange={(e) => setGhTokenInput(e.target.value)}
-              placeholder={
-                hasGhToken ? "Token saved (leave blank to keep)" : "github_pat_... (optional)"
-              }
-              className="flex-1 min-w-[200px] bg-vault-bg border border-vault-border rounded-lg px-3 py-1.5 font-mono outline-none"
-            />
-            <button
-              onClick={() =>
-                void api
-                  .saveGithubToken(ghTokenInput)
-                  .then(() => {
-                    setHasGhToken(Boolean(ghTokenInput.trim()));
-                    setGhTokenInput("");
-                    pushToast("Optional GitHub token saved (encrypted)", "success");
-                  })
-                  .catch((err) => pushToast(extractErrorMessage(err), "error"))
-              }
-              className="px-3 py-1.5 rounded-lg border border-vault-border hover:bg-vault-surface text-slate-200"
-            >
-              Save Token
-            </button>
-          </div>
-        </details>
 
         {updateInfo && (
           <div className="bg-vault-bg border border-vault-border rounded-lg p-3 space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="font-semibold text-slate-100">
+              <div className={`font-semibold ${updateInfo.update_available ? "text-emerald-400" : "text-slate-200"}`}>
                 {updateInfo.update_available
-                  ? `New version available: v${updateInfo.latest_version}`
-                  : `Up to date (v${updateInfo.current_version})`}
+                  ? `Update found: v${updateInfo.latest_version} is available`
+                  : `You're up to date (v${updateInfo.current_version})`}
               </div>
-              <button
-                onClick={() => void api.openExternalUrl(updateInfo.html_url)}
-                className="inline-flex items-center gap-1 text-sky-400 hover:underline"
-              >
-                View Release <ExternalLink className="w-3 h-3" />
-              </button>
             </div>
             {updateInfo.release_notes && (
               <pre className="text-[11px] text-slate-400 whitespace-pre-wrap font-mono max-h-28 overflow-auto">
                 {updateInfo.release_notes}
               </pre>
             )}
-            {updateInfo.update_available && updateInfo.asset_api_url && (
+            {updateInfo.update_available && updateInfo.has_installer && (
               <button
                 disabled={downloadingUpdate}
                 onClick={() => void handleInstallUpdate()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold disabled:opacity-50"
               >
                 <Download className="w-3.5 h-3.5" />
-                {downloadingUpdate
-                  ? "Downloading installer..."
-                  : `Download & Launch ${updateInfo.asset_name}`}
+                {downloadingUpdate ? "Downloading update..." : "Update Now"}
               </button>
             )}
           </div>
