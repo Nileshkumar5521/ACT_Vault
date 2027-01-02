@@ -1,12 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   Trash2,
   Save,
   Link2,
   Download,
-  Sparkles,
-  Server,
   ZoomIn,
   ZoomOut,
   MousePointer2,
@@ -14,313 +12,70 @@ import {
   Maximize2,
   Terminal,
   Copy,
-  CheckSquare,
   Layers,
   Undo2,
   Redo2,
-  Zap,
-  Network,
+  PanelLeft,
+  SlidersHorizontal,
+  Search,
+  Table2,
+  LayoutTemplate,
+  SquareDashedBottom,
+  AlignHorizontalJustifyCenter,
+  AlignVerticalJustifyCenter,
+  X,
+  Upload,
+  Eye,
+  Plus,
 } from "lucide-react";
 import { api, extractErrorMessage } from "../../lib/ipc";
+import {
+  CABLE_COLORS,
+  CATEGORY_DEVICES,
+  CATEGORY_LABEL,
+  DEVICE_META,
+  LINK_META,
+  PROPOSAL_META,
+  SPEED_PRESETS,
+  TEMPLATES,
+  ZONE_COLORS,
+  autoLayoutByTier,
+  buildCircuitCsv,
+  buildMermaid,
+  formatCapacity,
+  parseSpeedGbps,
+  type DeviceCategory,
+  type DeviceKind,
+  type DiagramData,
+  type DiagramEdge,
+  type DiagramMeta,
+  type DiagramNode,
+  type DiagramZone,
+  type LinkKind,
+  type ProposalState,
+  type RouteStyle,
+} from "../../lib/diagramTypes";
 import type { DiagramItem, SessionItem } from "../../lib/types";
 import { useAppStore } from "../../stores/appStore";
 
-const MIN_SHEET_W = 2800;
-const MIN_SHEET_H = 1800;
-
-type DeviceKind =
-  // Network & Compute
-  | "cloud"
-  | "firewall"
-  | "router"
-  | "core_switch"
-  | "dist_switch"
-  | "access_switch"
-  | "server"
-  | "ap"
-  | "storage"
-  // Electrical & Power
-  | "grid"
-  | "generator"
-  | "transformer"
-  | "mcb"
-  | "ups"
-  | "pdu"
-  | "battery"
-  | "inverter"
-  | "ground";
-
-type LinkKind =
-  | "10g_fiber"
-  | "1g_copper"
-  | "lag"
-  | "wan"
-  | "mgmt"
-  | "ac_power"
-  | "dc_power"
-  | "earth";
-
-type ProposalState = "existing" | "proposed" | "upgrade" | "remove";
-
-interface DiagramNode {
-  id: string;
-  label: string;
-  kind: DeviceKind;
-  x: number;
-  y: number;
-  ip: string;
-  model: string;
-  vlans: string;
-  ports: string;
-  power?: string;
-  notes: string;
-  proposal?: ProposalState;
-  sessionId?: string | null;
-}
-
-interface DiagramEdge {
-  id: string;
-  from: string;
-  to: string;
-  label: string;
-  kind: LinkKind;
-  color?: string;
-  bundleGroup?: string;
-  proposal?: ProposalState;
-  bend?: number;
-  labelPos?: number;
-  comment?: string;
-}
-
-interface DiagramData {
-  nodes: DiagramNode[];
-  edges: DiagramEdge[];
-}
-
-const NETWORK_DEVICES: DeviceKind[] = [
-  "cloud",
-  "firewall",
-  "router",
-  "core_switch",
-  "dist_switch",
-  "access_switch",
-  "server",
-  "ap",
-  "storage",
-];
-
-const ELECTRICAL_DEVICES: DeviceKind[] = [
-  "grid",
-  "generator",
-  "transformer",
-  "mcb",
-  "ups",
-  "pdu",
-  "battery",
-  "inverter",
-  "ground",
-];
-
-const DEVICE_META: Record<
-  DeviceKind,
-  { name: string; color: string; bg: string; short: string; electrical?: boolean }
-> = {
-  cloud: { name: "ISP / Cloud", color: "#38bdf8", bg: "#0c2233", short: "ISP" },
-  firewall: { name: "Firewall", color: "#f87171", bg: "#2b1316", short: "FW" },
-  router: { name: "Router", color: "#fb923c", bg: "#2a1b10", short: "RTR" },
-  core_switch: { name: "Core Switch", color: "#a78bfa", bg: "#1f1636", short: "CORE" },
-  dist_switch: { name: "Distribution SW", color: "#60a5fa", bg: "#12213b", short: "DIST" },
-  access_switch: { name: "Access Switch", color: "#34d399", bg: "#102822", short: "ACC" },
-  server: { name: "Server / Host", color: "#cbd5e1", bg: "#1e293b", short: "SRV" },
-  ap: { name: "Access Point", color: "#facc15", bg: "#2b250e", short: "AP" },
-  storage: { name: "Storage / NAS", color: "#22d3ee", bg: "#0e262e", short: "NAS" },
-  // Electrical
-  grid: { name: "Mains / Utility Grid", color: "#ef4444", bg: "#2d1215", short: "GRID", electrical: true },
-  generator: { name: "Generator / DG", color: "#f97316", bg: "#2c1a0e", short: "DG", electrical: true },
-  transformer: { name: "Transformer / Meter", color: "#fb923c", bg: "#291c10", short: "XFMR", electrical: true },
-  mcb: { name: "Circuit Breaker / MCB", color: "#facc15", bg: "#2b240d", short: "MCB", electrical: true },
-  ups: { name: "UPS System", color: "#f59e0b", bg: "#2a200d", short: "UPS", electrical: true },
-  pdu: { name: "Rack PDU", color: "#eab308", bg: "#27210d", short: "PDU", electrical: true },
-  battery: { name: "Battery Bank", color: "#fbbf24", bg: "#28220f", short: "BATT", electrical: true },
-  inverter: { name: "Inverter / Rectifier", color: "#fb7185", bg: "#2c141d", short: "INV", electrical: true },
-  ground: { name: "Earthing / Ground", color: "#84cc16", bg: "#1b2810", short: "GND", electrical: true },
-};
-
-const LINK_META: Record<
-  LinkKind,
-  { name: string; color: string; width: number; dash?: string }
-> = {
-  "10g_fiber": { name: "10G SFP+ Fiber", color: "#a78bfa", width: 2.8 },
-  "1g_copper": { name: "1G Copper", color: "#38bdf8", width: 2.2 },
-  lag: { name: "LACP / Bundle", color: "#34d399", width: 2.8 },
-  wan: { name: "WAN / ISP", color: "#fb923c", width: 2.8, dash: "9 5" },
-  mgmt: { name: "MGMT / OOB", color: "#94a3b8", width: 1.8, dash: "5 4" },
-  ac_power: { name: "AC Power (230/415V)", color: "#ef4444", width: 3 },
-  dc_power: { name: "DC Power (-48/12V)", color: "#f59e0b", width: 2.8, dash: "8 3" },
-  earth: { name: "Earth / Ground", color: "#84cc16", width: 2.2, dash: "5 4" },
-};
-
-const CABLE_COLORS = [
-  "#a78bfa",
-  "#38bdf8",
-  "#34d399",
-  "#facc15",
-  "#ef4444",
-  "#fb923c",
-  "#22d3ee",
-  "#f472b6",
-  "#84cc16",
-  "#94a3b8",
-];
-
-const PROPOSAL_META: Record<
-  ProposalState,
-  { label: string; badge: string; stroke: string; dash?: string }
-> = {
-  existing: { label: "Existing", badge: "", stroke: "" },
-  proposed: { label: "Proposed (NEW)", badge: "NEW", stroke: "#10b981", dash: "7 4" },
-  upgrade: { label: "Upgrade (CHG)", badge: "CHG", stroke: "#f59e0b", dash: "7 4" },
-  remove: { label: "Remove (REM)", badge: "REM", stroke: "#ef4444", dash: "4 3" },
-};
-
-const STARTER_TEMPLATE: DiagramData = {
-  nodes: [
-    // Network tier
-    { id: "isp", label: "ISP Fiber", kind: "cloud", x: 640, y: 120, ip: "WAN", model: "Dual ISP", vlans: "", ports: "", notes: "", proposal: "existing" },
-    { id: "fw1", label: "FW-EDGE-01", kind: "firewall", x: 640, y: 270, ip: "10.0.0.1", model: "HA Pair", vlans: "Outside/DMZ", ports: "8×10G", notes: "", proposal: "existing" },
-    { id: "core1", label: "SW-CORE-01", kind: "core_switch", x: 640, y: 460, ip: "10.0.1.1", model: "L3 Core", vlans: "10,20,30", ports: "24×SFP+", notes: "", proposal: "existing" },
-    { id: "dist1", label: "SW-DIST-A", kind: "dist_switch", x: 340, y: 720, ip: "10.0.1.11", model: "L3 Dist", vlans: "10,20", ports: "24×1G/4×10G", notes: "", proposal: "existing" },
-    { id: "dist2", label: "SW-DIST-B", kind: "dist_switch", x: 940, y: 720, ip: "10.0.1.12", model: "L3 Dist", vlans: "30,99", ports: "24×1G/4×10G", notes: "", proposal: "proposed" },
-    { id: "acc1", label: "SW-ACC-FL1", kind: "access_switch", x: 200, y: 970, ip: "10.0.10.21", model: "48p PoE+", vlans: "10 (Corp)", ports: "48×1G", power: "370W PoE", notes: "", proposal: "existing" },
-    { id: "ap1", label: "AP-FLOOR-1", kind: "ap", x: 470, y: 970, ip: "10.0.20.51", model: "Wi-Fi 6E", vlans: "20", ports: "1×2.5G", notes: "", proposal: "upgrade" },
-    { id: "srv1", label: "APP-CLUSTER", kind: "server", x: 820, y: 970, ip: "10.0.30.10", model: "Proxmox", vlans: "30", ports: "2×10G", notes: "", proposal: "existing" },
-    { id: "nas1", label: "NAS-BACKUP", kind: "storage", x: 1090, y: 970, ip: "10.0.30.50", model: "12-Bay", vlans: "30", ports: "2×10G", notes: "", proposal: "existing" },
-    // Electrical / Power tier (right side)
-    { id: "grid1", label: "MAINS 415V", kind: "grid", x: 1460, y: 120, ip: "", model: "3-Phase", vlans: "", ports: "", power: "63A", notes: "", proposal: "existing" },
-    { id: "dg1", label: "DG-BACKUP", kind: "generator", x: 1700, y: 120, ip: "", model: "40kVA", vlans: "", ports: "", power: "Auto ATS", notes: "", proposal: "existing" },
-    { id: "mcb1", label: "MAIN-MCB", kind: "mcb", x: 1580, y: 270, ip: "", model: "DP/TPN", vlans: "", ports: "", power: "32A", notes: "", proposal: "existing" },
-    { id: "ups1", label: "UPS-RACK-01", kind: "ups", x: 1580, y: 460, ip: "10.0.99.5", model: "Online 6kVA", vlans: "MGMT", ports: "SNMP", power: "6kVA / 48V", notes: "", proposal: "existing" },
-    { id: "batt1", label: "BATT-BANK", kind: "battery", x: 1840, y: 460, ip: "", model: "16×12V", vlans: "", ports: "", power: "192V DC", notes: "", proposal: "existing" },
-    { id: "pdu1", label: "PDU-RACK-A", kind: "pdu", x: 1460, y: 720, ip: "10.0.99.6", model: "Metered", vlans: "", ports: "12×C13", power: "16A 230V", notes: "", proposal: "existing" },
-    { id: "gnd1", label: "EARTH-PIT", kind: "ground", x: 1720, y: 720, ip: "", model: "Copper Rod", vlans: "", ports: "", power: "<1 Ohm", notes: "", proposal: "existing" },
-  ],
-  edges: [
-    { id: "e1", from: "isp", to: "fw1", label: "WAN 1G", kind: "wan", color: "#fb923c", proposal: "existing" },
-    { id: "e2", from: "fw1", to: "core1", label: "Te1/1", kind: "lag", color: "#34d399", bundleGroup: "Po1", proposal: "existing", labelPos: 0.42 },
-    { id: "e2b", from: "fw1", to: "core1", label: "Te1/2", kind: "lag", color: "#34d399", bundleGroup: "Po1", proposal: "existing", labelPos: 0.58 },
-    { id: "e3a", from: "core1", to: "dist1", label: "Te1/0/1", kind: "lag", color: "#a78bfa", bundleGroup: "Po10", proposal: "existing", labelPos: 0.36 },
-    { id: "e3b", from: "core1", to: "dist1", label: "Te1/0/2", kind: "lag", color: "#a78bfa", bundleGroup: "Po10", proposal: "existing", labelPos: 0.5 },
-    { id: "e3c", from: "core1", to: "dist1", label: "Te1/0/3", kind: "lag", color: "#a78bfa", bundleGroup: "Po10", proposal: "existing", labelPos: 0.64 },
-    { id: "e4a", from: "core1", to: "dist2", label: "Te2/0/1", kind: "lag", color: "#34d399", bundleGroup: "Po20", proposal: "proposed", labelPos: 0.42 },
-    { id: "e4b", from: "core1", to: "dist2", label: "Te2/0/2", kind: "lag", color: "#34d399", bundleGroup: "Po20", proposal: "proposed", labelPos: 0.58 },
-    { id: "e5", from: "dist1", to: "acc1", label: "10G Trunk", kind: "10g_fiber", color: "#38bdf8", proposal: "existing" },
-    { id: "e6", from: "dist1", to: "ap1", label: "PoE+ 2.5G", kind: "1g_copper", color: "#facc15", proposal: "upgrade" },
-    { id: "e7", from: "dist2", to: "srv1", label: "Bond0 10G", kind: "lag", color: "#22d3ee", bundleGroup: "Bond0", proposal: "proposed" },
-    { id: "e8", from: "dist2", to: "nas1", label: "10G Storage", kind: "10g_fiber", color: "#f472b6", proposal: "proposed" },
-    // Power links
-    { id: "p1", from: "grid1", to: "mcb1", label: "AC 415V", kind: "ac_power", color: "#ef4444", proposal: "existing" },
-    { id: "p2", from: "dg1", to: "mcb1", label: "ATS Feed", kind: "ac_power", color: "#f97316", proposal: "existing" },
-    { id: "p3", from: "mcb1", to: "ups1", label: "32A Feed", kind: "ac_power", color: "#ef4444", proposal: "existing" },
-    { id: "p4", from: "ups1", to: "batt1", label: "192V DC", kind: "dc_power", color: "#f59e0b", proposal: "existing" },
-    { id: "p5", from: "ups1", to: "pdu1", label: "230V Out", kind: "ac_power", color: "#ef4444", proposal: "existing" },
-    { id: "p6", from: "ups1", to: "gnd1", label: "Earth PE", kind: "earth", color: "#84cc16", proposal: "existing" },
-    { id: "p7", from: "pdu1", to: "core1", label: "PSU Feed", kind: "ac_power", color: "#ef4444", bend: 80, proposal: "existing" },
-  ],
-};
-
-/** Crisp mini vector glyph rendered inside each diagram node */
-function DeviceGlyph({ kind, color }: { kind: DeviceKind; color: string }) {
-  switch (kind) {
-    case "ups":
-    case "mcb":
-    case "grid":
-    case "generator":
-    case "transformer":
-    case "inverter":
-      return <path d="M9 1 L3 9 H7.5 L6 15 L12.5 7 H8 Z" fill={color} />;
-    case "battery":
-      return (
-        <g stroke={color} strokeWidth="1.4" fill="none">
-          <rect x="2" y="4" width="11" height="8" rx="1.5" />
-          <line x1="13" y1="6.5" x2="14.5" y2="6.5" />
-          <rect x="4" y="6" width="3" height="4" fill={color} />
-        </g>
-      );
-    case "ground":
-      return (
-        <g stroke={color} strokeWidth="1.6" strokeLinecap="round">
-          <line x1="8" y1="2" x2="8" y2="8" />
-          <line x1="3" y1="8" x2="13" y2="8" />
-          <line x1="5" y1="11" x2="11" y2="11" />
-          <line x1="7" y1="14" x2="9" y2="14" />
-        </g>
-      );
-    case "pdu":
-      return (
-        <g stroke={color} strokeWidth="1.2" fill="none">
-          <rect x="1.5" y="4" width="13" height="8" rx="1.5" />
-          <circle cx="5" cy="8" r="1" fill={color} />
-          <circle cx="8" cy="8" r="1" fill={color} />
-          <circle cx="11" cy="8" r="1" fill={color} />
-        </g>
-      );
-    case "cloud":
-      return <path d="M4.5 12 H12 A2.8 2.8 0 0 0 12 6.5 A4 4 0 0 0 4.5 7 A2.6 2.6 0 0 0 4.5 12 Z" fill={color} fillOpacity="0.85" />;
-    case "firewall":
-      return (
-        <g stroke={color} strokeWidth="1.2" fill={color} fillOpacity="0.3">
-          <rect x="2" y="3" width="12" height="10" rx="1" />
-          <line x1="2" y1="8" x2="14" y2="8" />
-          <line x1="8" y1="3" x2="8" y2="8" />
-          <line x1="5" y1="8" x2="5" y2="13" />
-          <line x1="11" y1="8" x2="11" y2="13" />
-        </g>
-      );
-    case "router":
-      return (
-        <g stroke={color} strokeWidth="1.4" fill="none">
-          <circle cx="8" cy="8" r="5.5" />
-          <line x1="4.5" y1="8" x2="11.5" y2="8" />
-          <line x1="8" y1="4.5" x2="8" y2="11.5" />
-        </g>
-      );
-    case "core_switch":
-    case "dist_switch":
-    case "access_switch":
-      return (
-        <g stroke={color} strokeWidth="1.3" fill="none">
-          <rect x="1.5" y="4.5" width="13" height="7" rx="1.2" />
-          <circle cx="4.5" cy="8" r="0.9" fill={color} />
-          <circle cx="7" cy="8" r="0.9" fill={color} />
-          <circle cx="9.5" cy="8" r="0.9" fill={color} />
-          <circle cx="12" cy="8" r="0.9" fill={color} />
-        </g>
-      );
-    case "ap":
-      return (
-        <g stroke={color} strokeWidth="1.4" fill="none" strokeLinecap="round">
-          <path d="M2.5 6.5 Q8 1.5 13.5 6.5" />
-          <path d="M4.8 9 Q8 6 11.2 9" />
-          <circle cx="8" cy="11.8" r="1.1" fill={color} />
-        </g>
-      );
-    default:
-      return (
-        <g stroke={color} strokeWidth="1.3" fill="none">
-          <rect x="2.5" y="2.5" width="11" height="4.5" rx="1" />
-          <rect x="2.5" y="9" width="11" height="4.5" rx="1" />
-          <circle cx="5" cy="4.7" r="0.7" fill={color} />
-          <circle cx="5" cy="11.2" r="0.7" fill={color} />
-        </g>
-      );
-  }
-}
+const NODE_W = 158;
+const NODE_H = 66;
+const MIN_SHEET_W = 2400;
+const MIN_SHEET_H = 1500;
 
 function pairKey(a: string, b: string): string {
-  return a < b ? `${a}::${b}` : `${b}::${a}`;
+  return a < b ? `${a}__${b}` : `${b}__${a}`;
 }
 
-function quadPoint(x1: number, y1: number, cx: number, cy: number, x2: number, y2: number, t: number) {
+function quadPoint(
+  x1: number,
+  y1: number,
+  cx: number,
+  cy: number,
+  x2: number,
+  y2: number,
+  t: number
+) {
   const mt = 1 - t;
   return {
     x: mt * mt * x1 + 2 * mt * t * cx + t * t * x2,
@@ -328,66 +83,167 @@ function quadPoint(x1: number, y1: number, cx: number, cy: number, x2: number, y
   };
 }
 
-function buildMermaid(data: DiagramData): string {
-  const lines = ["flowchart TD"];
-  for (const n of data.nodes) {
-    const sub = [n.ip, n.power, n.model, n.proposal && n.proposal !== "existing" ? n.proposal.toUpperCase() : ""]
-      .filter(Boolean)
-      .join(" / ");
-    const label = sub ? `${n.label} (${sub})` : n.label;
-    lines.push(`  ${n.id.replace(/[^a-zA-Z0-9_]/g, "_")}["${label.replace(/"/g, "'")}"]`);
+/** Hardware-inspired crisp SVG vector glyph per ISP / Power device type */
+function HardwareIcon({ kind, color }: { kind: DeviceKind; color: string }) {
+  switch (kind) {
+    case "cloud":
+    case "ixp":
+      return (
+        <path
+          d="M4 11.5h8.2a2.6 2.6 0 0 0 .2-5.2A3.7 3.7 0 0 0 5.4 5.4a2.8 2.8 0 0 0-1.4 6.1Z"
+          fill="none"
+          stroke={color}
+          strokeWidth="1.4"
+        />
+      );
+    case "border_router":
+    case "core_router":
+    case "router":
+    case "bng":
+    case "rr":
+      return (
+        <g stroke={color} strokeWidth="1.3" fill="none">
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M4.5 8h7M8 4.5v7M6.2 6.2 8 4.5l1.8 1.7M6.2 9.8 8 11.5l1.8-1.7" />
+        </g>
+      );
+    case "core_switch":
+    case "dist_switch":
+    case "access_switch":
+      return (
+        <g stroke={color} strokeWidth="1.2" fill="none">
+          <rect x="2" y="4" width="12" height="8" rx="1.2" />
+          <path d="M4 6.7h1.5M6.7 6.7h1.5M9.5 6.7H11M4 9.3h1.5M6.7 9.3h1.5M9.5 9.3H11" strokeWidth="1.4" />
+        </g>
+      );
+    case "olt":
+      return (
+        <g stroke={color} strokeWidth="1.2" fill="none">
+          <rect x="1.5" y="3.5" width="13" height="9" rx="1.2" />
+          <path d="M4 6v4M6.5 6v4M9 6v4M11.5 6v4" />
+        </g>
+      );
+    case "splitter":
+      return (
+        <g stroke={color} strokeWidth="1.3" fill="none">
+          <polygon points="3,4 13,8 3,12" />
+          <line x1="1" y1="8" x2="3" y2="8" />
+          <path d="M13 6h2M13 8h2M13 10h2" />
+        </g>
+      );
+    case "firewall":
+    case "cgnat":
+      return (
+        <g stroke={color} strokeWidth="1.2" fill="none">
+          <rect x="2" y="3" width="12" height="10" rx="1" />
+          <path d="M2 6.5h12M2 9.8h12M6 3v3.5M10 3v3.5M8 6.5v3.3M5 9.8V13M11 9.8V13" />
+        </g>
+      );
+    case "grid":
+    case "generator":
+    case "ats":
+    case "transformer":
+    case "mcb":
+    case "ups":
+    case "rectifier":
+    case "inverter":
+    case "pdu":
+      return <path d="M9.2 1.2 3.2 8.8H7.5L6.2 14.8 12.6 7H8.2Z" fill={color} />;
+    case "battery":
+      return (
+        <g stroke={color} strokeWidth="1.3" fill="none">
+          <rect x="2" y="4.5" width="11" height="7" rx="1.2" />
+          <line x1="13" y1="6.7" x2="14.6" y2="6.7" />
+          <rect x="3.8" y="6.2" width="3.5" height="3.6" fill={color} />
+        </g>
+      );
+    case "ground":
+      return (
+        <g stroke={color} strokeWidth="1.5" strokeLinecap="round">
+          <line x1="8" y1="2" x2="8" y2="8" />
+          <line x1="3" y1="8" x2="13" y2="8" />
+          <line x1="5" y1="10.8" x2="11" y2="10.8" />
+          <line x1="6.8" y1="13.5" x2="9.2" y2="13.5" />
+        </g>
+      );
+    default:
+      return (
+        <g stroke={color} strokeWidth="1.2" fill="none">
+          <rect x="2.5" y="2.8" width="11" height="4.2" rx="1" />
+          <rect x="2.5" y="9" width="11" height="4.2" rx="1" />
+          <circle cx="5" cy="4.9" r="0.6" fill={color} />
+          <circle cx="5" cy="11.1" r="0.6" fill={color} />
+        </g>
+      );
   }
-  const bundleSeen = new Set<string>();
-  for (const e of data.edges) {
-    const a = e.from.replace(/[^a-zA-Z0-9_]/g, "_");
-    const b = e.to.replace(/[^a-zA-Z0-9_]/g, "_");
-    if (e.bundleGroup) {
-      const k = `${pairKey(a, b)}::${e.bundleGroup}`;
-      if (bundleSeen.has(k)) continue;
-      bundleSeen.add(k);
-      const count = data.edges.filter(
-        (x) => pairKey(x.from, x.to) === pairKey(e.from, e.to) && x.bundleGroup === e.bundleGroup
-      ).length;
-      lines.push(`  ${a} ===|"LACP ${e.bundleGroup} (${count}×)"| ${b}`);
-    } else {
-      lines.push(e.label ? `  ${a} -- "${e.label}" --- ${b}` : `  ${a} --- ${b}`);
-    }
-  }
-  return lines.join("\n");
 }
 
 export function DiagramPanel() {
   const { sessions, openTab, shells, pushToast } = useAppStore();
   const svgRef = useRef<SVGSVGElement | null>(null);
   const canvasBoxRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const initialTpl = TEMPLATES[0].data;
   const [diagrams, setDiagrams] = useState<DiagramItem[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
-  const [name, setName] = useState("Network & Power Architecture");
-  const [nodes, setNodes] = useState<DiagramNode[]>(STARTER_TEMPLATE.nodes);
-  const [edges, setEdges] = useState<DiagramEdge[]>(STARTER_TEMPLATE.edges);
+  const [name, setName] = useState("ISP Core + FTTH POP");
+  const [nodes, setNodes] = useState<DiagramNode[]>(initialTpl.nodes);
+  const [edges, setEdges] = useState<DiagramEdge[]>(initialTpl.edges);
+  const [zones, setZones] = useState<DiagramZone[]>(initialTpl.zones ?? []);
+  const [meta, setMeta] = useState<DiagramMeta>(
+    initialTpl.meta ?? { project: "ISP Topology", revision: "Rev 1.0", author: "NOC Engineering" }
+  );
   const [past, setPast] = useState<DiagramData[]>([]);
   const [future, setFuture] = useState<DiagramData[]>([]);
 
-  const [paletteTab, setPaletteTab] = useState<"network" | "electrical">("network");
+  // Collapsible drawers — keep inspector closed until user selects an object for max canvas space!
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(false);
+  const [bomOpen, setBomOpen] = useState(false);
+  const [tplOpen, setTplOpen] = useState(false);
+
+  const [paletteCat, setPaletteCat] = useState<DeviceCategory>("isp");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const [tool, setTool] = useState<"select" | "hand" | "link">("select");
+  const [routeMode, setRouteMode] = useState<RouteStyle>("orthogonal");
   const [linkStart, setLinkStart] = useState<string | null>(null);
-  const [linkKind, setLinkKind] = useState<LinkKind>("lag");
-  const [linkColor, setLinkColor] = useState("#34d399");
+  const [linkKind, setLinkKind] = useState<LinkKind>("100g_fiber");
+  const [linkColor, setLinkColor] = useState("#a78bfa");
+  const [linkSpeed, setLinkSpeed] = useState("100G");
   const [linkCount, setLinkCount] = useState(1);
   const [linkBundle, setLinkBundle] = useState("Po1");
   const [proposalFilter, setProposalFilter] = useState<"all" | "existing" | "proposed">("all");
   const [snapGrid, setSnapGrid] = useState(true);
+  const [locateQuery, setLocateQuery] = useState("");
 
-  const [zoom, setZoom] = useState(0.55);
+  // Layer visibility toggles
+  const [showZones, setShowZones] = useState(true);
+  const [showPower, setShowPower] = useState(true);
+  const [showMgmt, setShowMgmt] = useState(true);
+  const [showPorts, setShowPorts] = useState(true);
+  const [showLegend, setShowLegend] = useState(true);
+  const [showGrid, setShowGrid] = useState(true);
+
+  const [zoom, setZoom] = useState(0.58);
   const [pan, setPan] = useState({ x: 24, y: 20 });
   const [panning, setPanning] = useState<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const [draggingGroup, setDraggingGroup] = useState<{
     sx: number;
     sy: number;
     origins: Record<string, { x: number; y: number }>;
+  } | null>(null);
+  const [draggingZone, setDraggingZone] = useState<{
+    id: string;
+    mode: "move" | "resize";
+    sx: number;
+    sy: number;
+    ox: number;
+    oy: number;
+    ow: number;
+    oh: number;
   } | null>(null);
   const [bendingEdge, setBendingEdge] = useState<{
     edgeId: string;
@@ -401,29 +257,38 @@ export function DiagramPanel() {
   } | null>(null);
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
 
+  const snapshot = (): DiagramData => ({
+    nodes: nodes.map((n) => ({ ...n })),
+    edges: edges.map((e) => ({ ...e })),
+    zones: zones.map((z) => ({ ...z })),
+    meta: { ...meta },
+  });
+
   const pushHistory = () => {
-    setPast((p) => [...p.slice(-24), { nodes, edges }]);
+    setPast((p) => [...p.slice(-24), snapshot()]);
     setFuture([]);
   };
 
   const undo = () => {
     if (past.length === 0) return;
     const prev = past[past.length - 1];
-    setFuture((f) => [{ nodes, edges }, ...f.slice(0, 24)]);
+    setFuture((f) => [snapshot(), ...f.slice(0, 24)]);
     setPast((p) => p.slice(0, -1));
     setNodes(prev.nodes);
     setEdges(prev.edges);
-    setSelectedIds([]);
-    setSelectedEdgeId(null);
+    setZones(prev.zones ?? []);
+    if (prev.meta) setMeta(prev.meta);
   };
 
   const redo = () => {
     if (future.length === 0) return;
     const next = future[0];
-    setPast((p) => [...p.slice(-24), { nodes, edges }]);
+    setPast((p) => [...p.slice(-24), snapshot()]);
     setFuture((f) => f.slice(1));
     setNodes(next.nodes);
     setEdges(next.edges);
+    setZones(next.zones ?? []);
+    if (next.meta) setMeta(next.meta);
   };
 
   const loadList = async () => {
@@ -434,110 +299,132 @@ export function DiagramPanel() {
     }
   };
 
-  // Dynamic auto-scaling sheet bounds — expands automatically as nodes are added or dragged!
   const sheetW = Math.max(
     MIN_SHEET_W,
-    ...nodes.map((n) => n.x + 360)
+    ...nodes.map((n) => n.x + 380),
+    ...zones.map((z) => z.x + z.width + 240)
   );
   const sheetH = Math.max(
     MIN_SHEET_H,
-    ...nodes.map((n) => n.y + 300)
+    ...nodes.map((n) => n.y + 320),
+    ...zones.map((z) => z.y + z.height + 240)
   );
 
-  const fitSheet = (overrideNodes?: DiagramNode[]) => {
-    const targetNodes = overrideNodes ?? nodes;
+  const fitSheet = (targetNodes?: DiagramNode[], targetZones?: DiagramZone[]) => {
+    const ns = targetNodes ?? nodes;
+    const zs = targetZones ?? zones;
     const rect = canvasBoxRef.current?.getBoundingClientRect();
-    if (!rect || targetNodes.length === 0) {
-      setZoom(0.6);
+    if (!rect || (ns.length === 0 && zs.length === 0)) {
+      setZoom(0.75);
       setPan({ x: 24, y: 20 });
       return;
     }
-    const minX = Math.min(...targetNodes.map((n) => n.x - 120));
-    const maxX = Math.max(...targetNodes.map((n) => n.x + 120));
-    const minY = Math.min(...targetNodes.map((n) => n.y - 80));
-    const maxY = Math.max(...targetNodes.map((n) => n.y + 80));
-    const w = Math.max(360, maxX - minX);
-    const h = Math.max(240, maxY - minY);
-    const nextZoom = Math.min(
-      1.6,
-      Math.max(0.18, Math.min((rect.width - 48) / w, (rect.height - 48) / h))
-    );
-    setZoom(Number(nextZoom.toFixed(2)));
+    const xs = [
+      ...ns.map((n) => n.x - NODE_W / 2 - 40),
+      ...zs.map((z) => z.x - 30),
+    ];
+    const xe = [
+      ...ns.map((n) => n.x + NODE_W / 2 + 40),
+      ...zs.map((z) => z.x + z.width + 30),
+    ];
+    const ys = [
+      ...ns.map((n) => n.y - NODE_H / 2 - 40),
+      ...zs.map((z) => z.y - 40),
+    ];
+    const ye = [
+      ...ns.map((n) => n.y + NODE_H / 2 + 60),
+      ...zs.map((z) => z.y + z.height + 30),
+    ];
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xe);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ye);
+    const bw = Math.max(200, maxX - minX);
+    const bh = Math.max(200, maxY - minY);
+    const zx = (rect.width - 48) / bw;
+    const zy = (rect.height - 48) / bh;
+    const nextZoom = Math.min(1.4, Math.max(0.22, Math.min(zx, zy)));
+    setZoom(nextZoom);
     setPan({
-      x: Math.round((rect.width - w * nextZoom) / 2 - minX * nextZoom),
-      y: Math.round((rect.height - h * nextZoom) / 2 - minY * nextZoom),
+      x: Math.round((rect.width - bw * nextZoom) / 2 - minX * nextZoom),
+      y: Math.round((rect.height - bh * nextZoom) / 2 - minY * nextZoom),
     });
   };
 
   useEffect(() => {
     void loadList();
-    const timer = setTimeout(() => fitSheet(), 60);
-    const ro = new ResizeObserver(() => fitSheet());
-    if (canvasBoxRef.current) ro.observe(canvasBoxRef.current);
-    return () => {
-      clearTimeout(timer);
-      ro.disconnect();
-    };
+    const timer = setTimeout(() => fitSheet(), 100);
+    return () => clearTimeout(timer);
   }, []);
 
-  // Keyboard shortcuts: M, H, C, Ctrl+A, Ctrl+Z, Ctrl+Y, Ctrl+D, Delete
+  // Keyboard shortcuts: M, H, C, F, Ctrl+A, Ctrl+Z/Y, Ctrl+D, Delete, Esc
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      const lower = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && lower === "a") {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if (e.ctrlKey && e.key.toLowerCase() === "a") {
         e.preventDefault();
         setSelectedIds(nodes.map((n) => n.id));
         setSelectedEdgeId(null);
-      } else if ((e.ctrlKey || e.metaKey) && lower === "z") {
+        setSelectedZoneId(null);
+      } else if (e.ctrlKey && e.key.toLowerCase() === "z") {
         e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
-      } else if ((e.ctrlKey || e.metaKey) && lower === "y") {
+        undo();
+      } else if (e.ctrlKey && e.key.toLowerCase() === "y") {
         e.preventDefault();
         redo();
-      } else if ((e.ctrlKey || e.metaKey) && lower === "d" && selectedIds.length > 0) {
+      } else if (e.ctrlKey && e.key.toLowerCase() === "d" && selectedIds.length > 0) {
         e.preventDefault();
         pushHistory();
-        const dupes = nodes
+        const clones: DiagramNode[] = nodes
           .filter((n) => selectedIds.includes(n.id))
           .map((n) => ({
             ...n,
             id: `n_${crypto.randomUUID().slice(0, 8)}`,
-            label: `${n.label}-copy`,
-            x: n.x + 60,
-            y: n.y + 60,
+            label: `${n.label}-COPY`,
+            x: n.x + 40,
+            y: n.y + 40,
           }));
-        setNodes((p) => [...p, ...dupes]);
-        setSelectedIds(dupes.map((d) => d.id));
-      } else if (lower === "m" && !e.ctrlKey && !e.metaKey) {
-        setTool("select");
-        setLinkStart(null);
-      } else if (lower === "h" && !e.ctrlKey && !e.metaKey) {
-        setTool("hand");
-        setLinkStart(null);
-      } else if (lower === "c" && !e.ctrlKey && !e.metaKey) {
-        setTool("link");
-      } else if (e.key === "Delete" || e.key === "Backspace") {
-        if (selectedIds.length > 0) {
-          pushHistory();
-          const idSet = new Set(selectedIds);
-          setNodes((p) => p.filter((n) => !idSet.has(n.id)));
-          setEdges((p) => p.filter((ed) => !idSet.has(ed.from) && !idSet.has(ed.to)));
-          setSelectedIds([]);
-        } else if (selectedEdgeId) {
-          pushHistory();
-          setEdges((p) => p.filter((ed) => ed.id !== selectedEdgeId));
+        setNodes((p) => [...p, ...clones]);
+        setSelectedIds(clones.map((c) => c.id));
+      } else if ((e.key === "Delete" || e.key === "Backspace") && (selectedIds.length > 0 || selectedEdgeId || selectedZoneId)) {
+        e.preventDefault();
+        pushHistory();
+        if (selectedEdgeId) {
+          setEdges((p) => p.filter((x) => x.id !== selectedEdgeId));
           setSelectedEdgeId(null);
+        } else if (selectedZoneId) {
+          setZones((p) => p.filter((z) => z.id !== selectedZoneId));
+          setSelectedZoneId(null);
+        } else if (selectedIds.length > 0) {
+          const drop = new Set(selectedIds);
+          setNodes((p) => p.filter((n) => !drop.has(n.id)));
+          setEdges((p) => p.filter((ed) => !drop.has(ed.from) && !drop.has(ed.to)));
+          setSelectedIds([]);
+        }
+      } else if (!e.ctrlKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === "m") setTool("select");
+        else if (k === "h") setTool("hand");
+        else if (k === "c") {
+          setTool("link");
+          setLinkStart(null);
+        } else if (k === "f") {
+          fitSheet();
+        } else if (k === "escape") {
+          setLinkStart(null);
+          setSelectedIds([]);
+          setSelectedEdgeId(null);
+          setSelectedZoneId(null);
+          setRightOpen(false);
         }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [nodes, edges, selectedIds, selectedEdgeId, past, future]);
+  }, [nodes, edges, zones, selectedIds, selectedEdgeId, selectedZoneId, past, future]);
 
-  const clientToSvg = (clientX: number, clientY: number) => {
+  const toCanvas = (clientX: number, clientY: number) => {
     const rect = canvasBoxRef.current?.getBoundingClientRect();
     if (!rect) return { x: 0, y: 0 };
     return {
@@ -548,189 +435,529 @@ export function DiagramPanel() {
 
   const snap = (v: number) => (snapGrid ? Math.round(v / 20) * 20 : Math.round(v));
 
-  const loadDiagram = (item: DiagramItem) => {
-    try {
-      const parsed = JSON.parse(item.data_json) as DiagramData;
-      setCurrentId(item.id);
-      setName(item.name);
-      setNodes(parsed.nodes ?? []);
-      setEdges(parsed.edges ?? []);
-      setPast([]);
-      setFuture([]);
-      setSelectedIds([]);
-      setSelectedEdgeId(null);
-      setTimeout(() => fitSheet(parsed.nodes ?? []), 30);
-    } catch {
-      pushToast("Could not parse diagram JSON", "error");
-    }
+  const addDevice = (kind: DeviceKind) => {
+    pushHistory();
+    const rect = canvasBoxRef.current?.getBoundingClientRect();
+    const cx = rect ? (rect.width / 2 - pan.x) / zoom : 600;
+    const cy = rect ? (rect.height / 2 - pan.y) / zoom : 400;
+    const dm = DEVICE_META[kind];
+    const id = `n_${crypto.randomUUID().slice(0, 8)}`;
+    const idx = nodes.filter((n) => n.kind === kind).length + 1;
+    const newNode: DiagramNode = {
+      id,
+      label: `${dm.short}-${String(idx).padStart(2, "0")}`,
+      kind,
+      x: snap(cx + (Math.random() * 80 - 40)),
+      y: snap(cy + (Math.random() * 60 - 30)),
+      ip: dm.category === "power" ? "" : "10.0.0.1",
+      model: dm.name,
+      vlans: "",
+      ports: "",
+      power: dm.category === "power" ? "48V DC" : "",
+      notes: "",
+      proposal: "existing",
+    };
+    setNodes((p) => [...p, newNode]);
+    setSelectedIds([id]);
+    setSelectedEdgeId(null);
+    setSelectedZoneId(null);
+    setRightOpen(true);
+    setTool("select");
   };
 
-  const saveDiagram = async () => {
+  const addZone = () => {
+    pushHistory();
+    const rect = canvasBoxRef.current?.getBoundingClientRect();
+    const cx = rect ? (rect.width / 2 - pan.x) / zoom : 500;
+    const cy = rect ? (rect.height / 2 - pan.y) / zoom : 350;
+    const z: DiagramZone = {
+      id: `z_${crypto.randomUUID().slice(0, 8)}`,
+      label: "NEW POP / ZONE",
+      subtitle: "Region / VRF / Ring",
+      x: snap(cx - 220),
+      y: snap(cy - 140),
+      width: 440,
+      height: 280,
+      color: ZONE_COLORS[zones.length % ZONE_COLORS.length],
+    };
+    setZones((p) => [...p, z]);
+    setSelectedZoneId(z.id);
+    setSelectedIds([]);
+    setSelectedEdgeId(null);
+    setRightOpen(true);
+  };
+
+  const handleSave = async () => {
+    if (!name.trim()) {
+      pushToast("Diagram name is required", "error");
+      return;
+    }
     try {
+      const payload: DiagramData = { nodes, edges, zones, meta };
       const saved = await api.upsertDiagram({
         id: currentId,
-        name: name.trim() || "Untitled Diagram",
-        description: `${nodes.length} nodes, ${edges.length} links`,
-        data_json: JSON.stringify({ nodes, edges }),
+        name: name.trim(),
+        description: meta.project ?? "",
+        data_json: JSON.stringify(payload),
       });
       setCurrentId(saved.id);
       await loadList();
-      pushToast("Diagram saved to vault", "success");
+      pushToast("Architecture diagram saved (encrypted in vault)", "success");
     } catch (err) {
       pushToast(extractErrorMessage(err), "error");
     }
   };
 
-  const addNode = (kind: DeviceKind) => {
-    pushHistory();
-    const meta = DEVICE_META[kind];
-    const rect = canvasBoxRef.current?.getBoundingClientRect();
-    const center = clientToSvg(
-      (rect?.left ?? 0) + (rect?.width ?? 700) / 2,
-      (rect?.top ?? 0) + (rect?.height ?? 500) / 2
-    );
-    const n: DiagramNode = {
-      id: `n_${crypto.randomUUID().slice(0, 8)}`,
-      label: `${meta.short}-${nodes.length + 1}`,
-      kind,
-      x: Math.max(120, snap(center.x)),
-      y: Math.max(80, snap(center.y)),
-      ip: "",
-      model: meta.name,
-      vlans: "",
-      ports: "",
-      power: meta.electrical ? "230V" : "",
-      notes: "",
-      proposal: proposalFilter === "proposed" ? "proposed" : "existing",
-    };
-    setNodes((prev) => [...prev, n]);
-    setSelectedIds([n.id]);
-    setSelectedEdgeId(null);
-    setTool("select");
+  const loadDiagram = (d: DiagramItem) => {
+    try {
+      const parsed = JSON.parse(d.data_json) as DiagramData;
+      setCurrentId(d.id);
+      setName(d.name);
+      setNodes(parsed.nodes ?? []);
+      setEdges(parsed.edges ?? []);
+      setZones(parsed.zones ?? []);
+      setMeta(parsed.meta ?? { revision: "Rev 1.0" });
+      setPast([]);
+      setFuture([]);
+      setSelectedIds([]);
+      setSelectedEdgeId(null);
+      setSelectedZoneId(null);
+      setTimeout(() => fitSheet(parsed.nodes ?? [], parsed.zones ?? []), 40);
+    } catch {
+      pushToast("Could not parse saved diagram", "error");
+    }
   };
 
-  const generateFromSessions = () => {
-    if (sessions.length === 0) {
-      pushToast("No saved sessions yet — loaded Network & Power template", "info");
-      setNodes(STARTER_TEMPLATE.nodes);
-      setEdges(STARTER_TEMPLATE.edges);
-      setTimeout(() => fitSheet(STARTER_TEMPLATE.nodes), 30);
+  const applyTemplate = (tplId: string) => {
+    const tpl = TEMPLATES.find((t) => t.id === tplId);
+    if (!tpl) return;
+    pushHistory();
+    setCurrentId(null);
+    setName(tpl.name);
+    setNodes(tpl.data.nodes.map((n) => ({ ...n })));
+    setEdges(tpl.data.edges.map((e) => ({ ...e })));
+    setZones((tpl.data.zones ?? []).map((z) => ({ ...z })));
+    setMeta(tpl.data.meta ?? { revision: "Rev 1.0" });
+    setSelectedIds([]);
+    setSelectedEdgeId(null);
+    setSelectedZoneId(null);
+    setTplOpen(false);
+    setTimeout(() => fitSheet(tpl.data.nodes, tpl.data.zones ?? []), 40);
+  };
+
+  const exportSvg = async () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const dest = await save({
+      defaultPath: `${name.replace(/[^a-zA-Z0-9_-]/g, "_")}.svg`,
+      filters: [{ name: "SVG Vector Graphic", extensions: ["svg"] }],
+    });
+    if (!dest) return;
+    try {
+      const cloned = svg.cloneNode(true) as SVGSVGElement;
+      cloned.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      cloned.setAttribute("viewBox", `0 0 ${sheetW} ${sheetH}`);
+      cloned.setAttribute("width", String(sheetW));
+      cloned.setAttribute("height", String(sheetH));
+      const str = new XMLSerializer().serializeToString(cloned);
+      await api.saveTextFile(dest, str);
+      pushToast(`Exported SVG to ${dest}`, "success");
+    } catch (err) {
+      pushToast(extractErrorMessage(err), "error");
+    }
+  };
+
+  const exportCsv = async () => {
+    const dest = await save({
+      defaultPath: `${name.replace(/[^a-zA-Z0-9_-]/g, "_")}_circuits.csv`,
+      filters: [{ name: "CSV Spreadsheet", extensions: ["csv"] }],
+    });
+    if (!dest) return;
+    try {
+      await api.saveTextFile(dest, buildCircuitCsv({ nodes, edges, zones, meta }));
+      pushToast(`Exported circuit matrix CSV to ${dest}`, "success");
+    } catch (err) {
+      pushToast(extractErrorMessage(err), "error");
+    }
+  };
+
+  const exportJson = async () => {
+    const dest = await save({
+      defaultPath: `${name.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`,
+      filters: [{ name: "Diagram JSON", extensions: ["json"] }],
+    });
+    if (!dest) return;
+    try {
+      await api.saveTextFile(dest, JSON.stringify({ name, nodes, edges, zones, meta }, null, 2));
+      pushToast(`Exported diagram JSON to ${dest}`, "success");
+    } catch (err) {
+      pushToast(extractErrorMessage(err), "error");
+    }
+  };
+
+  const importJsonFile = async () => {
+    const path = await open({
+      multiple: false,
+      filters: [{ name: "Diagram JSON", extensions: ["json"] }],
+    });
+    if (!path || Array.isArray(path)) return;
+    try {
+      const raw = await api.localReadText(path);
+      const parsed = JSON.parse(raw) as DiagramData & { name?: string };
+      pushHistory();
+      if (parsed.name) setName(parsed.name);
+      setNodes(parsed.nodes ?? []);
+      setEdges(parsed.edges ?? []);
+      setZones(parsed.zones ?? []);
+      setMeta(parsed.meta ?? { revision: "Rev 1.0" });
+      setCurrentId(null);
+      setTimeout(() => fitSheet(parsed.nodes ?? [], parsed.zones ?? []), 40);
+      pushToast("Imported diagram JSON", "success");
+    } catch (err) {
+      pushToast(extractErrorMessage(err), "error");
+    }
+  };
+
+  const launchLinkedSession = (sessionId: string) => {
+    const s: SessionItem | undefined = sessions.find((x) => x.id === sessionId);
+    if (!s) {
+      pushToast("Linked session no longer exists", "error");
       return;
     }
-    pushHistory();
-    const core: DiagramNode = {
-      id: "core_root",
-      label: "CORE-SWITCH",
-      kind: "core_switch",
-      x: 900,
-      y: 180,
-      ip: "10.0.0.1",
-      model: "L3 Core",
-      vlans: "All",
-      ports: `${sessions.length}+ ports`,
-      notes: "Auto-generated hub",
-      proposal: "existing",
-    };
-    const generated: DiagramNode[] = [core];
-    const genEdges: DiagramEdge[] = [];
-    sessions.slice(0, 30).forEach((s: SessionItem, i: number) => {
-      const col = i % 5;
-      const row = Math.floor(i / 5);
-      const kind: DeviceKind =
-        s.protocol === "ssh"
-          ? s.name.toLowerCase().includes("sw")
-            ? "access_switch"
-            : s.name.toLowerCase().includes("fw")
-            ? "firewall"
-            : "server"
-          : s.protocol === "rdp" || s.protocol === "vnc"
-          ? "server"
-          : "access_switch";
-      const nid = `sess_${s.id.slice(0, 8)}`;
-      generated.push({
-        id: nid,
-        label: s.name,
-        kind,
-        x: 340 + col * 280,
-        y: 440 + row * 190,
-        ip: s.host,
-        model: s.protocol.toUpperCase(),
-        vlans: "",
-        ports: s.port ? `:${s.port}` : "",
-        notes: s.notes,
-        proposal: "existing",
-        sessionId: s.id,
-      });
-      genEdges.push({
-        id: `e_${i}`,
-        from: core.id,
-        to: nid,
-        label: `${s.protocol.toUpperCase()}:${s.port}`,
-        kind: kind === "access_switch" ? "10g_fiber" : "1g_copper",
-        color: kind === "access_switch" ? "#a78bfa" : "#38bdf8",
-        proposal: "existing",
-      });
+    openTab({
+      id: `sess-${s.id}-${Date.now()}`,
+      title: s.name,
+      kind: s.protocol === "browser" ? "browser" : s.protocol === "vnc" ? "vnc" : s.protocol === "ftp" ? "ftp" : "terminal",
+      protocol: s.protocol,
+      host: s.host,
+      port: s.port,
+      username: s.username,
+      sessionId: s.id,
+      shell: shells[0],
     });
-    setCurrentId(null);
-    setName("Sessions Topology");
-    setNodes(generated);
-    setEdges(genEdges);
-    setTimeout(() => fitSheet(generated), 30);
-    pushToast(`Generated diagram from ${sessions.length} saved session(s)`, "success");
   };
 
-  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (tool === "hand" || e.button === 1) {
-      e.preventDefault();
+  const locateDevice = (q: string) => {
+    setLocateQuery(q);
+    if (!q.trim()) return;
+    const ql = q.toLowerCase();
+    const match = nodes.find(
+      (n) =>
+        n.label.toLowerCase().includes(ql) ||
+        n.ip.toLowerCase().includes(ql) ||
+        n.model.toLowerCase().includes(ql) ||
+        n.vlans.toLowerCase().includes(ql) ||
+        (n.asn ?? "").toLowerCase().includes(ql)
+    );
+    if (match && canvasBoxRef.current) {
+      const rect = canvasBoxRef.current.getBoundingClientRect();
+      setSelectedIds([match.id]);
+      setSelectedEdgeId(null);
+      setPan({
+        x: Math.round(rect.width / 2 - match.x * zoom),
+        y: Math.round(rect.height / 2 - match.y * zoom),
+      });
+    }
+  };
+
+  // Visibility filters
+  const visibleNodes = useMemo(
+    () =>
+      nodes.filter((n) => {
+        if (!showPower && DEVICE_META[n.kind].category === "power") return false;
+        const p = n.proposal ?? "existing";
+        if (proposalFilter === "existing") return p === "existing" || p === "remove";
+        if (proposalFilter === "proposed") return p !== "remove";
+        return true;
+      }),
+    [nodes, showPower, proposalFilter]
+  );
+
+  const visibleNodeIds = useMemo(() => new Set(visibleNodes.map((n) => n.id)), [visibleNodes]);
+
+  const visibleEdges = useMemo(
+    () =>
+      edges.filter((e) => {
+        if (!visibleNodeIds.has(e.from) || !visibleNodeIds.has(e.to)) return false;
+        const lm = LINK_META[e.kind] ?? LINK_META["10g_fiber"];
+        if (!showPower && lm.isPower) return false;
+        if (!showMgmt && lm.isMgmt) return false;
+        const p = e.proposal ?? "existing";
+        if (proposalFilter === "existing") return p === "existing" || p === "remove";
+        if (proposalFilter === "proposed") return p !== "remove";
+        return true;
+      }),
+    [edges, visibleNodeIds, showPower, showMgmt, proposalFilter]
+  );
+
+  // Pair grouping for parallel uplinks & automatic LACP dotted capsules
+  const edgeGeometry = useMemo(() => {
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    const groups = new Map<string, DiagramEdge[]>();
+    for (const e of visibleEdges) {
+      const k = pairKey(e.from, e.to);
+      const list = groups.get(k) ?? [];
+      list.push(e);
+      groups.set(k, list);
+    }
+
+    const out: {
+      edge: DiagramEdge;
+      ax: number;
+      ay: number;
+      bx: number;
+      by: number;
+      pathD: string;
+      midX: number;
+      midY: number;
+      ctrlX: number;
+      ctrlY: number;
+      nx: number;
+      ny: number;
+      baseAutoOffset: number;
+      pPortX: number;
+      pPortY: number;
+      zPortX: number;
+      zPortY: number;
+      groupKey: string;
+      siblingIndex: number;
+      siblingCount: number;
+    }[] = [];
+
+    for (const [gk, list] of groups.entries()) {
+      list.forEach((edge, idx) => {
+        const a = nodeMap.get(edge.from);
+        const b = nodeMap.get(edge.to);
+        if (!a || !b) return;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len;
+        const ny = dx / len;
+        const spread = list.length > 1 ? 30 : 0;
+        const autoOff = (idx - (list.length - 1) / 2) * spread;
+        const bend = edge.bend ?? 0;
+        const totalOff = autoOff + bend;
+        const style: RouteStyle = edge.route ?? routeMode;
+
+        let pathD: string;
+        let ctrlX = (a.x + b.x) / 2 + nx * totalOff;
+        let ctrlY = (a.y + b.y) / 2 + ny * totalOff;
+        let midX: number;
+        let midY: number;
+        let pPortX: number;
+        let pPortY: number;
+        let zPortX: number;
+        let zPortY: number;
+
+        if (style === "orthogonal") {
+          const verticalFirst = Math.abs(dy) >= Math.abs(dx);
+          const offShift = totalOff * 0.65;
+          if (verticalFirst) {
+            const my = (a.y + b.y) / 2 + offShift * 0.25;
+            const axOff = a.x + autoOff * 0.55;
+            const bxOff = b.x + autoOff * 0.55;
+            pathD = `M ${axOff} ${a.y} L ${axOff} ${my} L ${bxOff} ${my} L ${bxOff} ${b.y}`;
+            midX = (axOff + bxOff) / 2;
+            midY = my;
+            ctrlX = midX;
+            ctrlY = my;
+            pPortX = axOff + 6;
+            pPortY = a.y + (my > a.y ? NODE_H / 2 + 12 : -NODE_H / 2 - 8);
+            zPortX = bxOff + 6;
+            zPortY = b.y + (my > b.y ? NODE_H / 2 + 12 : -NODE_H / 2 - 8);
+          } else {
+            const mx = (a.x + b.x) / 2 + offShift * 0.25;
+            const ayOff = a.y + autoOff * 0.55;
+            const byOff = b.y + autoOff * 0.55;
+            pathD = `M ${a.x} ${ayOff} L ${mx} ${ayOff} L ${mx} ${byOff} L ${b.x} ${byOff}`;
+            midX = mx;
+            midY = (ayOff + byOff) / 2;
+            ctrlX = mx;
+            ctrlY = midY;
+            pPortX = a.x + (mx > a.x ? NODE_W / 2 + 8 : -NODE_W / 2 - 36);
+            pPortY = ayOff - 5;
+            zPortX = b.x + (mx > b.x ? NODE_W / 2 + 8 : -NODE_W / 2 - 36);
+            zPortY = byOff - 5;
+          }
+        } else if (style === "straight") {
+          const sx = a.x + nx * autoOff * 0.55;
+          const sy = a.y + ny * autoOff * 0.55;
+          const ex = b.x + nx * autoOff * 0.55;
+          const ey = b.y + ny * autoOff * 0.55;
+          pathD = `M ${sx} ${sy} L ${ex} ${ey}`;
+          const t = edge.labelPos ?? 0.5;
+          midX = sx + (ex - sx) * t;
+          midY = sy + (ey - sy) * t;
+          ctrlX = (sx + ex) / 2;
+          ctrlY = (sy + ey) / 2;
+          pPortX = sx + (ex - sx) * 0.18;
+          pPortY = sy + (ey - sy) * 0.18 - 6;
+          zPortX = sx + (ex - sx) * 0.82;
+          zPortY = sy + (ey - sy) * 0.82 - 6;
+        } else {
+          pathD = `M ${a.x} ${a.y} Q ${ctrlX} ${ctrlY} ${b.x} ${b.y}`;
+          const t = edge.labelPos ?? 0.5;
+          const pt = quadPoint(a.x, a.y, ctrlX, ctrlY, b.x, b.y, t);
+          midX = pt.x;
+          midY = pt.y;
+          const pPt = quadPoint(a.x, a.y, ctrlX, ctrlY, b.x, b.y, 0.22);
+          const zPt = quadPoint(a.x, a.y, ctrlX, ctrlY, b.x, b.y, 0.78);
+          pPortX = pPt.x;
+          pPortY = pPt.y - 6;
+          zPortX = zPt.x;
+          zPortY = zPt.y - 6;
+        }
+
+        out.push({
+          edge,
+          ax: a.x,
+          ay: a.y,
+          bx: b.x,
+          by: b.y,
+          pathD,
+          midX,
+          midY,
+          ctrlX,
+          ctrlY,
+          nx,
+          ny,
+          baseAutoOffset: autoOff,
+          pPortX,
+          pPortY,
+          zPortX,
+          zPortY,
+          groupKey: gk,
+          siblingIndex: idx,
+          siblingCount: list.length,
+        });
+      });
+    }
+    return out;
+  }, [nodes, visibleEdges, routeMode]);
+
+  // Automatic LACP / Bundle dotted capsules with auto-summed aggregate bandwidth!
+  const bundles = useMemo(() => {
+    const map = new Map<string, typeof edgeGeometry>();
+    for (const g of edgeGeometry) {
+      if (!g.edge.bundleGroup) continue;
+      const bk = `${g.groupKey}::${g.edge.bundleGroup}`;
+      const list = map.get(bk) ?? [];
+      list.push(g);
+      map.set(bk, list);
+    }
+    return [...map.entries()]
+      .filter(([, list]) => list.length >= 2)
+      .map(([bk, list]) => {
+        const cx = list.reduce((s, g) => s + g.midX, 0) / list.length;
+        const cy = list.reduce((s, g) => s + g.midY, 0) / list.length;
+        const capGbps = list.reduce((s, g) => s + parseSpeedGbps(g.edge.speed), 0);
+        const capText = formatCapacity(capGbps);
+        const title = list[0].edge.bundleGroup!;
+        const w = Math.max(92, Math.min(180, (title.length + (capText ? capText.length + 5 : 4)) * 7));
+        return {
+          key: bk,
+          title,
+          count: list.length,
+          capText,
+          cx,
+          cy,
+          w,
+          h: 36,
+          color: list[0].edge.color || LINK_META[list[0].edge.kind]?.color || "#34d399",
+        };
+      });
+  }, [edgeGeometry]);
+
+  const totalCapacityGbps = useMemo(
+    () =>
+      edges
+        .filter((e) => !LINK_META[e.kind]?.isPower && (e.proposal ?? "existing") !== "remove")
+        .reduce((s, e) => s + parseSpeedGbps(e.speed), 0),
+    [edges]
+  );
+
+  const bomByRole = useMemo(() => {
+    const map = new Map<string, { role: string; model: string; count: number; color: string }>();
+    for (const n of nodes) {
+      const dm = DEVICE_META[n.kind];
+      const key = `${dm.name}||${n.model}`;
+      const prev = map.get(key);
+      if (prev) prev.count += 1;
+      else map.set(key, { role: dm.name, model: n.model || "—", count: 1, color: dm.color });
+    }
+    return [...map.values()].sort((a, b) => b.count - a.count);
+  }, [nodes]);
+
+  const selectedNode = selectedIds.length === 1 ? nodes.find((n) => n.id === selectedIds[0]) ?? null : null;
+  const selectedEdge = selectedEdgeId ? edges.find((e) => e.id === selectedEdgeId) ?? null : null;
+  const selectedZone = selectedZoneId ? zones.find((z) => z.id === selectedZoneId) ?? null : null;
+
+  const handleCanvasMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (e.button === 1 || tool === "hand") {
       setPanning({ sx: e.clientX, sy: e.clientY, ox: pan.x, oy: pan.y });
       return;
     }
     if (tool === "select") {
-      const pt = clientToSvg(e.clientX, e.clientY);
+      const pt = toCanvas(e.clientX, e.clientY);
       setMarquee({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
-      if (!e.shiftKey) setSelectedIds([]);
-      setSelectedEdgeId(null);
+      if (!e.shiftKey) {
+        setSelectedIds([]);
+        setSelectedEdgeId(null);
+        setSelectedZoneId(null);
+      }
     }
   };
 
-  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (bendingEdge) {
-      const pt = clientToSvg(e.clientX, e.clientY);
-      const midX = (bendingEdge.ax + bendingEdge.bx) / 2;
-      const midY = (bendingEdge.ay + bendingEdge.by) / 2;
-      const proj = (pt.x - midX) * bendingEdge.nx + (pt.y - midY) * bendingEdge.ny;
-      const manualBend = Math.round(
-        Math.max(-520, Math.min(520, proj * 1.4 - bendingEdge.baseAutoOffset))
-      );
-      setEdges((prev) =>
-        prev.map((ed) => (ed.id === bendingEdge.edgeId ? { ...ed, bend: manualBend } : ed))
-      );
-      return;
-    }
+  const handleCanvasMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
     if (panning) {
       setPan({ x: panning.ox + (e.clientX - panning.sx), y: panning.oy + (e.clientY - panning.sy) });
       return;
     }
+    if (bendingEdge) {
+      const pt = toCanvas(e.clientX, e.clientY);
+      const mx = (bendingEdge.ax + bendingEdge.bx) / 2;
+      const my = (bendingEdge.ay + bendingEdge.by) / 2;
+      const proj = (pt.x - mx) * bendingEdge.nx + (pt.y - my) * bendingEdge.ny;
+      const nextBend = Math.round((proj * 1.4 - bendingEdge.baseAutoOffset) / 5) * 5;
+      setEdges((p) =>
+        p.map((ed) => (ed.id === bendingEdge.edgeId ? { ...ed, bend: Math.max(-550, Math.min(550, nextBend)) } : ed))
+      );
+      return;
+    }
+    if (draggingZone) {
+      const dx = (e.clientX - draggingZone.sx) / zoom;
+      const dy = (e.clientY - draggingZone.sy) / zoom;
+      setZones((p) =>
+        p.map((z) =>
+          z.id === draggingZone.id
+            ? draggingZone.mode === "move"
+              ? { ...z, x: snap(draggingZone.ox + dx), y: snap(draggingZone.oy + dy) }
+              : {
+                  ...z,
+                  width: Math.max(180, snap(draggingZone.ow + dx)),
+                  height: Math.max(120, snap(draggingZone.oh + dy)),
+                }
+            : z
+        )
+      );
+      return;
+    }
     if (draggingGroup) {
-      const pt = clientToSvg(e.clientX, e.clientY);
-      const dx = pt.x - draggingGroup.sx;
-      const dy = pt.y - draggingGroup.sy;
-      setNodes((prev) =>
-        prev.map((n) => {
+      const dx = (e.clientX - draggingGroup.sx) / zoom;
+      const dy = (e.clientY - draggingGroup.sy) / zoom;
+      setNodes((p) =>
+        p.map((n) => {
           const orig = draggingGroup.origins[n.id];
           if (!orig) return n;
-          return {
-            ...n,
-            x: Math.max(80, snap(orig.x + dx)),
-            y: Math.max(50, snap(orig.y + dy)),
-          };
+          return { ...n, x: snap(orig.x + dx), y: snap(orig.y + dy) };
         })
       );
       return;
     }
     if (marquee) {
-      const pt = clientToSvg(e.clientX, e.clientY);
-      setMarquee({ ...marquee, x2: pt.x, y2: pt.y });
+      const pt = toCanvas(e.clientX, e.clientY);
+      setMarquee((m) => (m ? { ...m, x2: pt.x, y2: pt.y } : null));
     }
   };
 
@@ -740,16 +967,19 @@ export function DiagramPanel() {
       const maxX = Math.max(marquee.x1, marquee.x2);
       const minY = Math.min(marquee.y1, marquee.y2);
       const maxY = Math.max(marquee.y1, marquee.y2);
-      if (maxX - minX > 6 || maxY - minY > 6) {
-        setSelectedIds(
-          nodes.filter((n) => n.x >= minX && n.x <= maxX && n.y >= minY && n.y <= maxY).map((n) => n.id)
-        );
+      if (maxX - minX > 8 || maxY - minY > 8) {
+        const hits = visibleNodes
+          .filter((n) => n.x >= minX && n.x <= maxX && n.y >= minY && n.y <= maxY)
+          .map((n) => n.id);
+        setSelectedIds(hits);
+        if (hits.length === 1) setRightOpen(true);
       }
       setMarquee(null);
     }
-    setBendingEdge(null);
     setPanning(null);
     setDraggingGroup(null);
+    setDraggingZone(null);
+    setBendingEdge(null);
   };
 
   const handleNodeMouseDown = (e: React.MouseEvent, node: DiagramNode) => {
@@ -761,634 +991,898 @@ export function DiagramPanel() {
     if (tool === "link") {
       if (!linkStart) {
         setLinkStart(node.id);
-        pushToast(`Click target device to connect ${linkCount}× link(s) from "${node.label}"`, "info");
+        pushToast(`Select destination from ${node.label} (Esc to cancel)`, "info");
       } else if (linkStart !== node.id) {
         pushHistory();
-        const count = Math.max(1, Math.min(8, linkCount));
-        const useBundle = count >= 2 || linkKind === "lag" ? linkBundle.trim() || "Po1" : "";
+        const cnt = Math.max(1, Math.min(8, linkCount));
+        const bundleName = cnt > 1 || linkKind === "lag" ? linkBundle || "Po1" : undefined;
         const added: DiagramEdge[] = [];
-        for (let i = 0; i < count; i++) {
+        for (let i = 1; i <= cnt; i++) {
           added.push({
             id: `e_${crypto.randomUUID().slice(0, 8)}`,
             from: linkStart,
             to: node.id,
-            label: count > 1 ? `Link-${i + 1}` : LINK_META[linkKind].name.split(" ")[0],
+            label: cnt > 1 ? `L${i}` : LINK_META[linkKind].name.split(" ")[0],
             kind: linkKind,
+            speed: linkSpeed || LINK_META[linkKind].defaultSpeed,
             color: linkColor,
-            bundleGroup: useBundle || undefined,
-            proposal: proposalFilter === "proposed" ? "proposed" : "existing",
-            bend: 0,
-            labelPos: count > 1 ? Number((0.35 + (i / Math.max(1, count - 1)) * 0.3).toFixed(2)) : 0.5,
+            bundleGroup: bundleName,
+            proposal: "proposed",
           });
         }
-        setEdges((prev) => [...prev, ...added]);
+        setEdges((p) => [...p, ...added]);
         setSelectedEdgeId(added[0].id);
         setSelectedIds([]);
+        setSelectedZoneId(null);
+        setRightOpen(true);
         setLinkStart(null);
-        pushToast(
-          count > 1 ? `Added ${count}× LACP bundled links (${useBundle})` : "Link created",
-          "success"
-        );
+        pushToast(`Connected ${cnt}× ${LINK_META[linkKind].name} link(s)`, "success");
       }
       return;
     }
 
-    pushHistory();
-    let nextSel = selectedIds;
-    if (e.shiftKey) {
-      nextSel = selectedIds.includes(node.id)
-        ? selectedIds.filter((id) => id !== node.id)
-        : [...selectedIds, node.id];
-    } else if (!selectedIds.includes(node.id)) {
-      nextSel = [node.id];
-    }
-    setSelectedIds(nextSel);
+    const activeSel = e.shiftKey
+      ? selectedIds.includes(node.id)
+        ? selectedIds.filter((x) => x !== node.id)
+        : [...selectedIds, node.id]
+      : selectedIds.includes(node.id)
+      ? selectedIds
+      : [node.id];
+
+    setSelectedIds(activeSel);
     setSelectedEdgeId(null);
+    setSelectedZoneId(null);
+    setRightOpen(true);
 
-    const pt = clientToSvg(e.clientX, e.clientY);
     const origins: Record<string, { x: number; y: number }> = {};
-    for (const n of nodes) {
-      if (nextSel.includes(n.id)) origins[n.id] = { x: n.x, y: n.y };
-    }
-    setDraggingGroup({ sx: pt.x, sy: pt.y, origins });
-  };
-
-  const exportSvg = async () => {
-    if (!svgRef.current) return;
-    const dest = await save({
-      defaultPath: `${name.replace(/[^a-zA-Z0-9_-]/g, "_")}.svg`,
-      filters: [{ name: "SVG Vector Chart", extensions: ["svg"] }],
+    nodes.forEach((n) => {
+      if (activeSel.includes(n.id)) origins[n.id] = { x: n.x, y: n.y };
     });
-    if (!dest) return;
-    try {
-      const source = new XMLSerializer().serializeToString(svgRef.current);
-      await api.saveTextFile(dest, source);
-      pushToast(`Saved SVG diagram to ${dest}`, "success");
-    } catch (err) {
-      pushToast(extractErrorMessage(err), "error");
-    }
+    pushHistory();
+    setDraggingGroup({ sx: e.clientX, sy: e.clientY, origins });
   };
 
-  const launchLinkedSession = (sessionId: string) => {
-    const s = sessions.find((x) => x.id === sessionId);
-    if (!s) return;
-    if (s.protocol === "browser") {
-      openTab({ id: `browser-${crypto.randomUUID()}`, title: s.name, kind: "browser", url: s.host });
-    } else if (s.protocol === "vnc") {
-      openTab({ id: `vnc-${crypto.randomUUID()}`, title: `VNC: ${s.name}`, kind: "vnc", protocol: "vnc", host: s.host, port: s.port, sessionId: s.id });
-    } else if (s.protocol === "rdp") {
-      void api.launchRdp(s.host, s.port, s.username, s.id);
+  const alignSelected = (axis: "h" | "v") => {
+    if (selectedIds.length < 2) return;
+    pushHistory();
+    const sel = nodes.filter((n) => selectedIds.includes(n.id));
+    if (axis === "h") {
+      const avgY = snap(sel.reduce((s, n) => s + n.y, 0) / sel.length);
+      setNodes((p) => p.map((n) => (selectedIds.includes(n.id) ? { ...n, y: avgY } : n)));
     } else {
-      openTab({
-        id: `term-${crypto.randomUUID()}`,
-        title: s.name,
-        kind: "terminal",
-        protocol: s.protocol,
-        host: s.host,
-        port: s.port,
-        username: s.username,
-        sessionId: s.id,
-        shell: s.protocol === "local_shell" ? shells[0] : undefined,
-      });
+      const avgX = snap(sel.reduce((s, n) => s + n.x, 0) / sel.length);
+      setNodes((p) => p.map((n) => (selectedIds.includes(n.id) ? { ...n, x: avgX } : n)));
     }
   };
 
-  const visibleNodes = nodes.filter((n) => {
-    const p = n.proposal ?? "existing";
-    if (proposalFilter === "existing") return p !== "proposed";
-    return true;
-  });
-  const visibleNodeIds = new Set(visibleNodes.map((n) => n.id));
-  const visibleEdges = edges.filter((e) => {
-    if (!visibleNodeIds.has(e.from) || !visibleNodeIds.has(e.to)) return false;
-    const p = e.proposal ?? "existing";
-    if (proposalFilter === "existing") return p !== "proposed";
-    return true;
-  });
-
-  const pairGroups = new Map<string, DiagramEdge[]>();
-  for (const e of visibleEdges) {
-    const k = pairKey(e.from, e.to);
-    const list = pairGroups.get(k) ?? [];
-    list.push(e);
-    pairGroups.set(k, list);
-  }
-
-  const edgeGeometry: {
-    edge: DiagramEdge;
-    x1: number;
-    y1: number;
-    cx: number;
-    cy: number;
-    x2: number;
-    y2: number;
-    nx: number;
-    ny: number;
-    baseAutoOffset: number;
-    midX: number;
-    midY: number;
-    handleX: number;
-    handleY: number;
-  }[] = [];
-
-  const bundleOverlays: {
-    key: string;
-    label: string;
-    cx: number;
-    cy: number;
-    angleDeg: number;
-    span: number;
-    color: string;
-  }[] = [];
-
-  for (const [pk, group] of pairGroups.entries()) {
-    const n = group.length;
-    const baseA = visibleNodes.find((x) => x.id === group[0].from);
-    const baseB = visibleNodes.find((x) => x.id === group[0].to);
-    if (!baseA || !baseB) continue;
-
-    const [pA, pB] = baseA.id < baseB.id ? [baseA, baseB] : [baseB, baseA];
-    const dx = pB.x - pA.x;
-    const dy = pB.y - pA.y;
-    const len = Math.max(1, Math.hypot(dx, dy));
-    const nx = -dy / len;
-    const ny = dx / len;
-    const spacing = n === 1 ? 0 : n <= 3 ? 62 : 48;
-
-    const bundleBuckets = new Map<string, { points: { x: number; y: number }[]; color: string }>();
-
-    group.forEach((edge, idx) => {
-      const a = visibleNodes.find((x) => x.id === edge.from)!;
-      const b = visibleNodes.find((x) => x.id === edge.to)!;
-      const offsetIndex = idx - (n - 1) / 2;
-      const baseAutoOffset = offsetIndex * spacing * 1.35;
-      const totalOffset = baseAutoOffset + (edge.bend ?? 0);
-      const cx = (a.x + b.x) / 2 + nx * totalOffset;
-      const cy = (a.y + b.y) / 2 + ny * totalOffset;
-      const t = edge.labelPos ?? (n <= 2 ? 0.5 : 0.36 + (idx % 3) * 0.14);
-      const mid = quadPoint(a.x, a.y, cx, cy, b.x, b.y, t);
-      const handle = quadPoint(a.x, a.y, cx, cy, b.x, b.y, 0.5);
-      edgeGeometry.push({ edge, x1: a.x, y1: a.y, cx, cy, x2: b.x, y2: b.y, nx, ny, baseAutoOffset, midX: mid.x, midY: mid.y, handleX: handle.x, handleY: handle.y });
-
-      if (edge.bundleGroup) {
-        const bKey = `${pk}::${edge.bundleGroup}`;
-        const bucket = bundleBuckets.get(bKey) ?? {
-          points: [],
-          color: edge.color || LINK_META[edge.kind].color,
-        };
-        bucket.points.push(handle);
-        bundleBuckets.set(bKey, bucket);
-      }
-    });
-
-    for (const [bKey, bucket] of bundleBuckets.entries()) {
-      if (bucket.points.length < 2) continue;
-      const bundleName = bKey.split("::").pop() ?? "LACP";
-      const avgX = bucket.points.reduce((s, p) => s + p.x, 0) / bucket.points.length;
-      const avgY = bucket.points.reduce((s, p) => s + p.y, 0) / bucket.points.length;
-      const maxDist = Math.max(...bucket.points.map((p) => Math.hypot(p.x - avgX, p.y - avgY)));
-      const span = Math.max(54, maxDist * 2 + 34);
-      const angleDeg = (Math.atan2(ny, nx) * 180) / Math.PI;
-      bundleOverlays.push({ key: bKey, label: `LACP · ${bundleName} (${bucket.points.length}×)`, cx: avgX, cy: avgY, angleDeg, span, color: bucket.color });
-    }
-  }
-
-  const newCount = nodes.filter((n) => n.proposal === "proposed").length;
-  const chgCount = nodes.filter((n) => n.proposal === "upgrade").length;
-  const remCount = nodes.filter((n) => n.proposal === "remove").length;
-
-  const selectedNode = selectedIds.length === 1 ? nodes.find((n) => n.id === selectedIds[0]) ?? null : null;
-  const selectedEdge = edges.find((e) => e.id === selectedEdgeId) ?? null;
+  const locateLower = locateQuery.trim().toLowerCase();
 
   return (
-    <div className="h-full flex bg-vault-bg overflow-hidden text-xs">
-      {/* Left Palette: Network + Electrical */}
-      <div className="w-56 shrink-0 bg-vault-panel border-r border-vault-border flex flex-col overflow-hidden">
-        <div className="grid grid-cols-2 border-b border-vault-border text-[11px] font-medium">
-          <button
-            onClick={() => setPaletteTab("network")}
-            className={`flex items-center justify-center gap-1 py-2 border-b-2 transition ${
-              paletteTab === "network" ? "border-sky-400 text-sky-400 bg-sky-500/5" : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Network className="w-3.5 h-3.5" /> Network
-          </button>
-          <button
-            onClick={() => setPaletteTab("electrical")}
-            className={`flex items-center justify-center gap-1 py-2 border-b-2 transition ${
-              paletteTab === "electrical" ? "border-amber-400 text-amber-400 bg-amber-500/5" : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5" /> Electrical
-          </button>
-        </div>
-
-        <div className="p-2.5 border-b border-vault-border">
-          <div className="grid grid-cols-2 gap-1.5">
-            {(paletteTab === "network" ? NETWORK_DEVICES : ELECTRICAL_DEVICES).map((k) => {
-              const m = DEVICE_META[k];
-              return (
-                <button
-                  key={k}
-                  onClick={() => addNode(k)}
-                  title={m.name}
-                  className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-vault-border hover:bg-vault-surface text-[10px] text-left text-slate-200"
-                >
-                  <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: m.color }} />
-                  <span className="truncate font-medium">{m.short}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="p-2.5 border-b border-vault-border space-y-1.5">
-          <div className="font-semibold text-slate-200 text-[11px]">Templates</div>
-          <button
-            onClick={() => {
-              pushHistory();
-              setCurrentId(null);
-              setName("Network & Power Architecture");
-              setNodes(STARTER_TEMPLATE.nodes);
-              setEdges(STARTER_TEMPLATE.edges);
-              setTimeout(() => fitSheet(STARTER_TEMPLATE.nodes), 30);
-            }}
-            className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/15 text-sky-400 border border-sky-500/30 hover:bg-sky-500/25 font-medium"
-          >
-            <Sparkles className="w-3.5 h-3.5" /> Network + Power Demo
-          </button>
-          <button
-            onClick={generateFromSessions}
-            className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-vault-border hover:bg-vault-surface text-slate-200"
-          >
-            <Server className="w-3.5 h-3.5" /> From Saved Sessions
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-auto p-2.5 space-y-1.5">
-          <div className="font-semibold text-slate-400 text-[10px] uppercase tracking-wider">
-            Saved Diagrams ({diagrams.length})
-          </div>
-          {diagrams.map((d) => (
-            <div
-              key={d.id}
-              onClick={() => loadDiagram(d)}
-              className={`group flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg cursor-pointer ${
-                currentId === d.id
-                  ? "bg-sky-500/15 border border-sky-500/30 text-sky-300"
-                  : "hover:bg-vault-surface text-slate-300 border border-transparent"
-              }`}
+    <div className="h-full w-full flex bg-vault-bg overflow-hidden text-xs">
+      {/* Left Collapsible ISP Hardware Library & Saved Diagrams */}
+      {leftOpen && (
+        <aside className="w-56 shrink-0 bg-vault-panel border-r border-vault-border flex flex-col overflow-hidden">
+          <div className="p-2 border-b border-vault-border flex items-center justify-between gap-1">
+            <span className="font-semibold text-[11px] uppercase tracking-wider text-sky-400">
+              ISP Library
+            </span>
+            <button
+              onClick={() => setLeftOpen(false)}
+              title="Collapse library for more canvas space"
+              className="p-1 rounded hover:bg-vault-surface text-slate-400"
             >
-              <div className="min-w-0">
-                <div className="truncate font-medium">{d.name}</div>
-                <div className="text-[10px] text-slate-500 truncate">{d.description}</div>
-              </div>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void api.deleteDiagram(d.id).then(loadList);
-                }}
-                className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
-            </div>
-          ))}
-        </div>
-      </div>
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
 
-      {/* Center Auto-Scaling Canvas */}
-      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-        <div className="px-2.5 py-1.5 bg-vault-panel border-b border-vault-border flex items-center gap-1.5 flex-wrap">
+          <div className="p-2 border-b border-vault-border space-y-1.5">
+            <div className="grid grid-cols-2 gap-1">
+              {(Object.keys(CATEGORY_DEVICES) as DeviceCategory[]).map((cat) => (
+                <button
+                  key={cat}
+                  onClick={() => setPaletteCat(cat)}
+                  className={`px-1.5 py-1 rounded text-[10px] font-semibold border transition ${
+                    paletteCat === cat
+                      ? "bg-sky-500/20 border-sky-400/50 text-sky-300"
+                      : "bg-vault-bg border-vault-border text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {CATEGORY_LABEL[cat]}
+                </button>
+              ))}
+            </div>
+            <div className="space-y-1 max-h-56 overflow-auto pr-0.5">
+              {CATEGORY_DEVICES[paletteCat].map((kind) => {
+                const dm = DEVICE_META[kind];
+                return (
+                  <button
+                    key={kind}
+                    onClick={() => addDevice(kind)}
+                    className="w-full flex items-center gap-2 px-2 py-1 rounded-md bg-vault-bg hover:bg-vault-surface border border-vault-border/70 text-left transition"
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" className="shrink-0">
+                      <HardwareIcon kind={kind} color={dm.color} />
+                    </svg>
+                    <span className="truncate text-[11px] text-slate-200 flex-1">{dm.name}</span>
+                    <Plus className="w-3 h-3 text-slate-500" />
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              onClick={addZone}
+              className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md border border-dashed border-sky-500/50 text-sky-300 hover:bg-sky-500/10 text-[11px] font-medium"
+            >
+              <SquareDashedBottom className="w-3.5 h-3.5" /> Add POP / Zone Frame
+            </button>
+          </div>
+
+          {/* Saved Diagrams */}
+          <div className="p-2 flex-1 overflow-auto space-y-1">
+            <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold px-1 mb-1">
+              Saved ({diagrams.length})
+            </div>
+            {diagrams.map((d) => (
+              <div
+                key={d.id}
+                onClick={() => loadDiagram(d)}
+                className={`px-2 py-1.5 rounded-md border cursor-pointer flex items-center justify-between gap-1 ${
+                  currentId === d.id
+                    ? "bg-sky-500/15 border-sky-500/40 text-sky-200"
+                    : "bg-vault-bg/60 border-transparent hover:bg-vault-surface text-slate-300"
+                }`}
+              >
+                <span className="truncate text-[11px]">{d.name}</span>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void api.deleteDiagram(d.id).then(loadList);
+                  }}
+                  className="p-0.5 text-slate-500 hover:text-rose-400"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </aside>
+      )}
+
+      {/* Center Canvas + Slim Floating Toolbar */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {/* Top Slim Engineering Toolbar */}
+        <div className="px-2 py-1.5 bg-vault-panel border-b border-vault-border flex items-center gap-1.5 flex-wrap shrink-0">
+          <button
+            onClick={() => setLeftOpen((v) => !v)}
+            title="Toggle ISP Hardware Library"
+            className={`p-1.5 rounded border ${leftOpen ? "bg-sky-500/20 border-sky-400/50 text-sky-300" : "border-vault-border text-slate-300 hover:bg-vault-surface"}`}
+          >
+            <PanelLeft className="w-3.5 h-3.5" />
+          </button>
+
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="bg-vault-bg border border-vault-border rounded-lg px-2.5 py-1 text-xs font-semibold outline-none focus:border-sky-400 w-44"
+            placeholder="Diagram title"
+            className="w-40 bg-vault-bg border border-vault-border rounded px-2 py-1 text-[11px] font-semibold outline-none focus:border-sky-400"
           />
 
-          <div className="flex items-center gap-0.5 p-0.5 bg-vault-bg rounded-lg border border-vault-border">
+          {/* Tools M / H / C */}
+          <div className="flex items-center border border-vault-border rounded-md overflow-hidden bg-vault-bg">
             <button
-              onClick={() => { setTool("select"); setLinkStart(null); }}
-              title="Mouse Select / Box Select (M)"
-              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium ${tool === "select" ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-slate-200"}`}
+              onClick={() => setTool("select")}
+              title="Select / Move (M)"
+              className={`px-2 py-1 flex items-center gap-1 text-[11px] ${tool === "select" ? "bg-sky-500 text-slate-950 font-semibold" : "text-slate-300 hover:bg-vault-surface"}`}
             >
-              <MousePointer2 className="w-3.5 h-3.5" /> Mouse
-              <kbd className="text-[9px] px-1 rounded bg-vault-surface border border-vault-border">M</kbd>
-            </button>
-            <button
-              onClick={() => { setTool("hand"); setLinkStart(null); }}
-              title="Hand Pan Tool (H)"
-              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium ${tool === "hand" ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-slate-200"}`}
-            >
-              <Hand className="w-3.5 h-3.5" /> Hand
-              <kbd className="text-[9px] px-1 rounded bg-vault-surface border border-vault-border">H</kbd>
+              <MousePointer2 className="w-3.5 h-3.5" /> M
             </button>
             <button
-              onClick={() => setTool("link")}
-              title="Cable / Power / LACP Link Tool (C)"
-              className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium ${tool === "link" ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-slate-200"}`}
+              onClick={() => setTool("hand")}
+              title="Hand / Pan (H)"
+              className={`px-2 py-1 flex items-center gap-1 text-[11px] ${tool === "hand" ? "bg-sky-500 text-slate-950 font-semibold" : "text-slate-300 hover:bg-vault-surface"}`}
             >
-              <Link2 className="w-3.5 h-3.5" /> Cable
-              <kbd className="text-[9px] px-1 rounded bg-vault-surface border border-vault-border">C</kbd>
-            </button>
-          </div>
-
-          <button onClick={undo} disabled={past.length === 0} title="Undo (Ctrl+Z)" className="p-1.5 rounded hover:bg-vault-surface text-slate-300 disabled:opacity-30">
-            <Undo2 className="w-3.5 h-3.5" />
-          </button>
-          <button onClick={redo} disabled={future.length === 0} title="Redo (Ctrl+Y)" className="p-1.5 rounded hover:bg-vault-surface text-slate-300 disabled:opacity-30">
-            <Redo2 className="w-3.5 h-3.5" />
-          </button>
-          <button onClick={() => setSelectedIds(nodes.map((n) => n.id))} title="Select All (Ctrl+A)" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
-            <CheckSquare className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => setSnapGrid((v) => !v)}
-            title="Toggle Snap to Grid"
-            className={`px-2 py-1 rounded border text-[10px] font-medium ${snapGrid ? "border-sky-500/40 bg-sky-500/15 text-sky-300" : "border-vault-border text-slate-400"}`}
-          >
-            Snap
-          </button>
-
-          <div className="flex items-center gap-0.5 p-0.5 bg-vault-bg rounded-lg border border-vault-border" title="Project Proposal Filter">
-            <Layers className="w-3.5 h-3.5 text-slate-400 mx-1" />
-            {(["all", "existing", "proposed"] as const).map((mode) => (
-              <button
-                key={mode}
-                onClick={() => setProposalFilter(mode)}
-                className={`px-1.5 py-0.5 rounded text-[10px] capitalize font-medium ${proposalFilter === mode ? "bg-emerald-500/20 text-emerald-300" : "text-slate-400 hover:text-slate-200"}`}
-              >
-                {mode}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-1 ml-auto">
-            <button onClick={() => setZoom((z) => Math.max(0.18, Number((z - 0.1).toFixed(2))))} title="Zoom Out" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <span className="text-[10px] font-mono w-9 text-center text-slate-400">{Math.round(zoom * 100)}%</span>
-            <button onClick={() => setZoom((z) => Math.min(3, Number((z + 0.1).toFixed(2))))} title="Zoom In" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-            <button onClick={() => fitSheet()} title="Auto-Fit All Devices" className="flex items-center gap-1 px-2 py-1 rounded border border-vault-border hover:bg-vault-surface text-[10px] text-slate-200">
-              <Maximize2 className="w-3 h-3" /> Fit
+              <Hand className="w-3.5 h-3.5" /> H
             </button>
             <button
               onClick={() => {
-                void navigator.clipboard.writeText(buildMermaid({ nodes, edges }));
-                pushToast("Copied Mermaid chart syntax", "success");
+                setTool("link");
+                setLinkStart(null);
               }}
-              className="flex items-center gap-1 px-2 py-1.5 rounded-lg border border-vault-border hover:bg-vault-surface text-slate-200"
+              title="Cable / Fiber Link (C)"
+              className={`px-2 py-1 flex items-center gap-1 text-[11px] ${tool === "link" ? "bg-emerald-500 text-slate-950 font-semibold" : "text-slate-300 hover:bg-vault-surface"}`}
             >
-              <Copy className="w-3.5 h-3.5" />
-            </button>
-            <button onClick={() => void exportSvg()} title="Export SVG" className="flex items-center gap-1 px-2 py-1.5 rounded-lg border border-vault-border hover:bg-vault-surface text-slate-200">
-              <Download className="w-3.5 h-3.5" /> SVG
-            </button>
-            <button onClick={() => void saveDiagram()} className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold">
-              <Save className="w-3.5 h-3.5" /> Save
+              <Link2 className="w-3.5 h-3.5" /> C
             </button>
           </div>
-        </div>
 
-        {tool === "link" && (
-          <div className="px-3 py-1.5 bg-vault-surface border-b border-vault-border flex items-center gap-3 flex-wrap text-[11px]">
-            <span className="font-semibold text-sky-300">Cable Setup:</span>
-            <select
-              value={linkKind}
-              onChange={(e) => {
-                const k = e.target.value as LinkKind;
-                setLinkKind(k);
-                setLinkColor(LINK_META[k].color);
-              }}
-              className="bg-vault-bg border border-vault-border rounded px-2 py-0.5"
-            >
-              {(Object.keys(LINK_META) as LinkKind[]).map((k) => (
-                <option key={k} value={k}>
-                  {LINK_META[k].name}
-                </option>
-              ))}
-            </select>
-            <label className="flex items-center gap-1 text-slate-300">
-              Uplinks:
-              <select value={linkCount} onChange={(e) => setLinkCount(Number(e.target.value))} className="bg-vault-bg border border-vault-border rounded px-1.5 py-0.5">
-                {[1, 2, 3, 4, 6, 8].map((n) => (
-                  <option key={n} value={n}>{n}×</option>
+          {tool === "link" && (
+            <div className="flex items-center gap-1 bg-emerald-500/10 border border-emerald-500/30 rounded-md px-1.5 py-0.5 text-[10px]">
+              <select
+                value={linkKind}
+                onChange={(e) => {
+                  const k = e.target.value as LinkKind;
+                  setLinkKind(k);
+                  setLinkColor(LINK_META[k].color);
+                  if (LINK_META[k].defaultSpeed) setLinkSpeed(LINK_META[k].defaultSpeed!);
+                }}
+                className="bg-vault-bg border border-vault-border rounded px-1 py-0.5"
+              >
+                {(Object.keys(LINK_META) as LinkKind[]).map((k) => (
+                  <option key={k} value={k}>
+                    {LINK_META[k].name}
+                  </option>
                 ))}
               </select>
-            </label>
-            <label className="flex items-center gap-1 text-slate-300">
-              LACP:
-              <input value={linkBundle} onChange={(e) => setLinkBundle(e.target.value)} placeholder="Po1" className="w-16 bg-vault-bg border border-vault-border rounded px-1.5 py-0.5 font-mono" />
-            </label>
-            <div className="flex items-center gap-1">
-              {CABLE_COLORS.map((col) => (
-                <button
-                  key={col}
-                  type="button"
-                  onClick={() => setLinkColor(col)}
-                  className={`w-4 h-4 rounded-full border-2 ${linkColor === col ? "border-white scale-110" : "border-transparent"}`}
-                  style={{ backgroundColor: col }}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Auto-Scaling Canvas */}
-        <div
-          ref={canvasBoxRef}
-          onMouseDown={handleCanvasMouseDown}
-          onMouseMove={handleCanvasMouseMove}
-          onMouseUp={handleCanvasMouseUp}
-          onMouseLeave={handleCanvasMouseUp}
-          onWheel={(e) => {
-            e.preventDefault();
-            setZoom((z) => Math.min(3, Math.max(0.18, Number((z + (e.deltaY < 0 ? 0.08 : -0.08)).toFixed(2)))));
-          }}
-          style={{ backgroundColor: "var(--v-canvas)" }}
-          className={`flex-1 overflow-hidden relative ${tool === "hand" ? (panning ? "cursor-grabbing" : "cursor-grab") : "cursor-default"}`}
-        >
-          <svg
-            ref={svgRef}
-            width={sheetW}
-            height={sheetH}
-            viewBox={`0 0 ${sheetW} ${sheetH}`}
-            xmlns="http://www.w3.org/2000/svg"
-            style={{
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-              transformOrigin: "0 0",
-            }}
-            className="block select-none"
-          >
-            <defs>
-              <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
-                <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#334155" strokeOpacity="0.28" strokeWidth="0.8" />
-              </pattern>
-            </defs>
-            <rect width={sheetW} height={sheetH} fill="#0b1120" />
-            <rect width={sheetW} height={sheetH} fill="url(#grid)" />
-
-            {/* Cables */}
-            {edgeGeometry.map(({ edge, x1, y1, cx, cy, x2, y2, nx, ny, baseAutoOffset, midX, midY, handleX, handleY }) => {
-              const meta = LINK_META[edge.kind];
-              const strokeColor = edge.color || meta.color;
-              const active = edge.id === selectedEdgeId;
-              const prop = PROPOSAL_META[edge.proposal ?? "existing"];
-              const dash = edge.proposal === "proposed" || edge.proposal === "upgrade" ? prop.dash : meta.dash;
-              const labelW = Math.max(46, edge.label.length * 7.8 + 16);
-              return (
-                <g
-                  key={edge.id}
-                  onMouseDown={(ev) => ev.stopPropagation()}
-                  onClick={(ev) => { ev.stopPropagation(); setSelectedEdgeId(edge.id); setSelectedIds([]); }}
-                  style={{ cursor: "pointer" }}
-                >
-                  <path d={`M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`} fill="none" stroke="transparent" strokeWidth={18} />
-                  <path
-                    d={`M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`}
-                    fill="none"
-                    stroke={active ? "#facc15" : strokeColor}
-                    strokeWidth={active ? meta.width + 2 : meta.width}
-                    strokeDasharray={dash}
-                    strokeOpacity={edge.proposal === "remove" ? 0.5 : 0.96}
-                  />
-                  {edge.label && (
-                    <g>
-                      <rect x={midX - labelW / 2} y={midY - 11} width={labelW} height={22} rx={6} fill="#0b1120" stroke={active ? "#facc15" : strokeColor} strokeWidth={active ? 1.6 : 1.1} />
-                      <text x={midX} y={midY + 4} textAnchor="middle" fill="#f8fafc" fontSize="11.5" fontWeight="700" fontFamily="Consolas, monospace">
-                        {edge.label}
-                      </text>
-                    </g>
-                  )}
-                  {active && (
-                    <g
-                      style={{ cursor: "grab" }}
-                      onMouseDown={(ev) => {
-                        ev.stopPropagation();
-                        pushHistory();
-                        setBendingEdge({ edgeId: edge.id, ax: x1, ay: y1, bx: x2, by: y2, nx, ny, baseAutoOffset });
-                      }}
-                    >
-                      <circle cx={handleX} cy={handleY} r={12} fill="#facc15" fillOpacity={0.28} />
-                      <circle cx={handleX} cy={handleY} r={6.5} fill="#facc15" stroke="#0b1120" strokeWidth={2} />
-                    </g>
-                  )}
-                </g>
-              );
-            })}
-
-            {/* Dotted LACP Capsule Boxes */}
-            {bundleOverlays.map((b) => (
-              <g key={b.key} style={{ pointerEvents: "none" }}>
-                <rect x={b.cx - b.span / 2} y={b.cy - 20} width={b.span} height={40} rx={20} fill="none" stroke={b.color} strokeWidth={2} strokeDasharray="6 5" transform={`rotate(${b.angleDeg}, ${b.cx}, ${b.cy})`} />
-                <rect x={b.cx - b.label.length * 4 - 10} y={b.cy - 40} width={b.label.length * 8 + 20} height={20} rx={10} fill="#0b1120" stroke={b.color} strokeWidth={1.3} />
-                <text x={b.cx} y={b.cy - 26.5} textAnchor="middle" fill={b.color} fontSize="11" fontWeight="bold" fontFamily="Segoe UI, sans-serif">
-                  {b.label}
-                </text>
-              </g>
-            ))}
-
-            {/* Network & Electrical Device Nodes with Vector Glyphs */}
-            {visibleNodes.map((n) => {
-              const m = DEVICE_META[n.kind];
-              const active = selectedIds.includes(n.id) || n.id === linkStart;
-              const prop = PROPOSAL_META[n.proposal ?? "existing"];
-              const borderColor = active ? "#facc15" : prop.stroke || m.color;
-              const subLine = m.electrical ? (n.power || n.model) : (n.ip || n.model);
-              return (
-                <g
-                  key={n.id}
-                  transform={`translate(${n.x - 80}, ${n.y - 35})`}
-                  opacity={n.proposal === "remove" ? 0.55 : 1}
-                  style={{ cursor: tool === "hand" ? "grab" : tool === "link" ? "crosshair" : "move" }}
-                  onMouseDown={(ev) => handleNodeMouseDown(ev, n)}
-                >
-                  <rect width={160} height={70} rx={12} fill={m.bg} stroke={borderColor} strokeWidth={active ? 2.8 : 1.8} strokeDasharray={prop.dash} />
-                  <g transform="translate(9, 8)">
-                    <DeviceGlyph kind={n.kind} color={m.color} />
-                  </g>
-                  <rect width={40} height={16} x={29} y={8} rx={4} fill={m.color} fillOpacity={0.2} />
-                  <text x={49} y={19.5} textAnchor="middle" fill={m.color} fontSize="9" fontWeight="bold" fontFamily="Segoe UI, sans-serif">
-                    {m.short}
-                  </text>
-                  <text x={152} y={19.5} textAnchor="end" fill="#cbd5e1" fontSize="9.5" fontFamily="Consolas, monospace">
-                    {m.electrical ? (n.power ?? "") : n.ports}
-                  </text>
-                  <text x={80} y={42} textAnchor="middle" fill="#f8fafc" fontSize="13.5" fontWeight="bold" fontFamily="Segoe UI, sans-serif">
-                    {n.label}
-                  </text>
-                  <text x={80} y={59} textAnchor="middle" fill="#e2e8f0" fontSize="10.5" fontFamily="Consolas, monospace">
-                    {subLine}
-                  </text>
-                  {prop.badge && (
-                    <g transform="translate(114, -10)">
-                      <rect width={42} height={16} rx={8} fill={prop.stroke} />
-                      <text x={21} y={11.5} textAnchor="middle" fill="#0f172a" fontSize="8.8" fontWeight="bold">
-                        {prop.badge}
-                      </text>
-                    </g>
-                  )}
-                </g>
-              );
-            })}
-
-            {marquee && (
-              <rect
-                x={Math.min(marquee.x1, marquee.x2)}
-                y={Math.min(marquee.y1, marquee.y2)}
-                width={Math.abs(marquee.x2 - marquee.x1)}
-                height={Math.abs(marquee.y2 - marquee.y1)}
-                fill="rgba(56,189,248,0.14)"
-                stroke="#38bdf8"
-                strokeDasharray="4 3"
-                strokeWidth={1.2}
-              />
-            )}
-          </svg>
-        </div>
-
-        <div className="px-3 py-1.5 bg-vault-panel border-t border-vault-border flex items-center justify-between gap-3 text-[10px] text-slate-400 flex-wrap">
-          <div className="flex items-center gap-3 flex-wrap">
-            <span>Auto-Sheet: {sheetW}×{sheetH}</span>
-            <span className="text-emerald-400 font-semibold">{newCount} Proposed</span>
-            <span className="text-amber-400 font-semibold">{chgCount} Upgrade</span>
-            <span className="text-rose-400 font-semibold">{remCount} Remove</span>
-            <span>• Shortcuts: M / H / C / Ctrl+Z / Ctrl+D / Ctrl+A</span>
-          </div>
-          {selectedIds.length > 1 && (
-            <div className="flex items-center gap-2 text-amber-400">
-              <span>{selectedIds.length} selected</span>
-              <button
-                onClick={() => {
-                  pushHistory();
-                  const idSet = new Set(selectedIds);
-                  setNodes((p) => p.filter((n) => !idSet.has(n.id)));
-                  setEdges((p) => p.filter((ed) => !idSet.has(ed.from) && !idSet.has(ed.to)));
-                  setSelectedIds([]);
-                }}
-                className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-400"
+              <select
+                value={linkSpeed}
+                onChange={(e) => setLinkSpeed(e.target.value)}
+                className="bg-vault-bg border border-vault-border rounded px-1 py-0.5"
               >
-                Delete Selected
-              </button>
+                {SPEED_PRESETS.map((sp) => (
+                  <option key={sp} value={sp}>{sp}</option>
+                ))}
+              </select>
+              <select
+                value={linkCount}
+                onChange={(e) => setLinkCount(Number(e.target.value))}
+                title="Parallel cables (LACP bundle)"
+                className="bg-vault-bg border border-vault-border rounded px-1 py-0.5"
+              >
+                {[1, 2, 3, 4, 6, 8].map((c) => (
+                  <option key={c} value={c}>{c}×</option>
+                ))}
+              </select>
+              <input
+                value={linkBundle}
+                onChange={(e) => setLinkBundle(e.target.value)}
+                placeholder="Po1"
+                className="w-12 bg-vault-bg border border-vault-border rounded px-1 py-0.5 font-mono"
+              />
             </div>
           )}
+
+          {/* Routing Style */}
+          <select
+            value={routeMode}
+            onChange={(e) => setRouteMode(e.target.value as RouteStyle)}
+            title="Default cable routing style"
+            className="bg-vault-bg border border-vault-border rounded px-1.5 py-1 text-[11px]"
+          >
+            <option value="orthogonal">90° Ortho</option>
+            <option value="curved">Curved</option>
+            <option value="straight">Straight</option>
+          </select>
+
+          {/* Proposal Filter */}
+          <select
+            value={proposalFilter}
+            onChange={(e) => setProposalFilter(e.target.value as "all" | "existing" | "proposed")}
+            title="Proposal view filter"
+            className="bg-vault-bg border border-vault-border rounded px-1.5 py-1 text-[11px]"
+          >
+            <option value="all">All States</option>
+            <option value="existing">Existing Only</option>
+            <option value="proposed">Proposed View</option>
+          </select>
+
+          {/* Undo / Redo / Auto Layout / Align */}
+          <button onClick={undo} disabled={past.length === 0} title="Undo (Ctrl+Z)" className="p-1 rounded border border-vault-border disabled:opacity-30 hover:bg-vault-surface">
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button onClick={redo} disabled={future.length === 0} title="Redo (Ctrl+Y)" className="p-1 rounded border border-vault-border disabled:opacity-30 hover:bg-vault-surface">
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => {
+              pushHistory();
+              const laid = autoLayoutByTier(nodes);
+              setNodes(laid);
+              setTimeout(() => fitSheet(laid, zones), 30);
+              pushToast("Auto-arranged by ISP tier", "success");
+            }}
+            title="Auto-arrange devices by ISP tier"
+            className="px-1.5 py-1 rounded border border-vault-border hover:bg-vault-surface text-[11px] flex items-center gap-1"
+          >
+            <Layers className="w-3 h-3 text-sky-400" /> Auto
+          </button>
+          {selectedIds.length >= 2 && (
+            <>
+              <button onClick={() => alignSelected("h")} title="Align horizontally" className="p-1 rounded border border-vault-border hover:bg-vault-surface">
+                <AlignHorizontalJustifyCenter className="w-3.5 h-3.5 text-amber-300" />
+              </button>
+              <button onClick={() => alignSelected("v")} title="Align vertically" className="p-1 rounded border border-vault-border hover:bg-vault-surface">
+                <AlignVerticalJustifyCenter className="w-3.5 h-3.5 text-amber-300" />
+              </button>
+            </>
+          )}
+
+          {/* Templates dropdown */}
+          <div className="relative">
+            <button
+              onClick={() => setTplOpen((v) => !v)}
+              className="px-1.5 py-1 rounded border border-vault-border hover:bg-vault-surface text-[11px] flex items-center gap-1"
+            >
+              <LayoutTemplate className="w-3 h-3 text-violet-400" /> Templates
+            </button>
+            {tplOpen && (
+              <div className="absolute left-0 top-7 z-40 w-64 bg-vault-panel border border-vault-border rounded-lg shadow-2xl p-1.5 space-y-1">
+                {TEMPLATES.map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => applyTemplate(t.id)}
+                    className="w-full text-left px-2.5 py-1.5 rounded hover:bg-vault-surface"
+                  >
+                    <div className="font-semibold text-slate-100">{t.name}</div>
+                    <div className="text-[10px] text-slate-400">{t.desc}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Search / Locate */}
+          <div className="flex items-center gap-1 bg-vault-bg border border-vault-border rounded px-1.5 py-0.5">
+            <Search className="w-3 h-3 text-slate-500" />
+            <input
+              value={locateQuery}
+              onChange={(e) => locateDevice(e.target.value)}
+              placeholder="Find host/IP"
+              className="w-24 bg-transparent text-[10px] outline-none"
+            />
+          </div>
+
+          <div className="flex items-center gap-1 ml-auto">
+            <button onClick={() => setBomOpen(true)} title="BOM & Circuit Matrix Report" className="px-2 py-1 rounded border border-vault-border hover:bg-vault-surface text-[11px] flex items-center gap-1">
+              <Table2 className="w-3 h-3 text-emerald-400" /> BOM
+            </button>
+            <button onClick={() => void exportSvg()} title="Export SVG" className="px-2 py-1 rounded border border-vault-border hover:bg-vault-surface text-[11px] flex items-center gap-1">
+              <Download className="w-3 h-3" /> SVG
+            </button>
+            <button onClick={() => void exportJson()} title="Export JSON" className="p-1 rounded border border-vault-border hover:bg-vault-surface">
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button onClick={() => void importJsonFile()} title="Import JSON" className="p-1 rounded border border-vault-border hover:bg-vault-surface">
+              <Upload className="w-3.5 h-3.5" />
+            </button>
+            <button onClick={() => void handleSave()} className="px-2.5 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-[11px] flex items-center gap-1">
+              <Save className="w-3 h-3" /> Save
+            </button>
+            <button
+              onClick={() => setRightOpen((v) => !v)}
+              title="Toggle Properties Inspector"
+              className={`p-1 rounded border ${rightOpen ? "bg-sky-500/20 border-sky-400/50 text-sky-300" : "border-vault-border text-slate-300 hover:bg-vault-surface"}`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Ultra-slim Layer Toggle & Zoom Strip */}
+        <div className="px-2.5 py-1 bg-vault-panel/50 border-b border-vault-border flex items-center justify-between gap-2 text-[10px] text-slate-400 shrink-0 overflow-x-auto">
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="flex items-center gap-1 text-slate-500"><Eye className="w-3 h-3" /> Layers:</span>
+            {[
+              { label: "Zones", on: showZones, set: setShowZones },
+              { label: "Power", on: showPower, set: setShowPower },
+              { label: "MGMT", on: showMgmt, set: setShowMgmt },
+              { label: "Ports", on: showPorts, set: setShowPorts },
+              { label: "Title/Legend", on: showLegend, set: setShowLegend },
+              { label: "Grid", on: showGrid, set: setShowGrid },
+              { label: "Snap", on: snapGrid, set: setSnapGrid },
+            ].map((ly) => (
+              <button
+                key={ly.label}
+                onClick={() => ly.set((v) => !v)}
+                className={`px-1.5 py-0.5 rounded border transition ${
+                  ly.on ? "bg-sky-500/15 border-sky-500/40 text-sky-300" : "border-transparent text-slate-500 hover:text-slate-300"
+                }`}
+              >
+                {ly.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="font-mono text-emerald-400">
+              {nodes.length} dev • {edges.length} links{totalCapacityGbps > 0 ? ` • ${formatCapacity(totalCapacityGbps)} agg` : ""}
+            </span>
+            <button onClick={() => setZoom((z) => Math.max(0.2, z - 0.1))} className="p-0.5 hover:text-slate-100"><ZoomOut className="w-3.5 h-3.5" /></button>
+            <span className="font-mono w-9 text-center">{Math.round(zoom * 100)}%</span>
+            <button onClick={() => setZoom((z) => Math.min(2.2, z + 0.1))} className="p-0.5 hover:text-slate-100"><ZoomIn className="w-3.5 h-3.5" /></button>
+            <button onClick={() => fitSheet()} title="Fit diagram (F)" className="p-0.5 hover:text-sky-400"><Maximize2 className="w-3.5 h-3.5" /></button>
+          </div>
+        </div>
+
+        {/* Interactive Infinite-Feeling CAD SVG Canvas */}
+        <div
+          ref={canvasBoxRef}
+          onWheel={(e) => {
+            if (e.ctrlKey) {
+              e.preventDefault();
+              setZoom((z) => Math.min(2.5, Math.max(0.2, z + (e.deltaY < 0 ? 0.08 : -0.08))));
+            } else {
+              setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
+            }
+          }}
+          className={`flex-1 relative overflow-hidden select-none bg-[#070c16] ${
+            tool === "hand" || panning ? "cursor-grab active:cursor-grabbing" : tool === "link" ? "cursor-crosshair" : "cursor-default"
+          }`}
+        >
+          <input ref={fileInputRef} type="file" className="hidden" />
+          <svg
+            ref={svgRef}
+            width="100%"
+            height="100%"
+            onMouseDown={handleCanvasMouseDown}
+            onMouseMove={handleCanvasMouseMove}
+            onMouseUp={handleCanvasMouseUp}
+            onMouseLeave={handleCanvasMouseUp}
+          >
+            <defs>
+              <pattern id="isp-grid-sm" width="20" height="20" patternUnits="userSpaceOnUse">
+                <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#131e33" strokeWidth="0.8" />
+              </pattern>
+              <pattern id="isp-grid-lg" width="100" height="100" patternUnits="userSpaceOnUse">
+                <rect width="100" height="100" fill="url(#isp-grid-sm)" />
+                <path d="M 100 0 L 0 0 0 100" fill="none" stroke="#1d2d4a" strokeWidth="1.2" />
+              </pattern>
+            </defs>
+
+            <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+              {/* Sheet Background */}
+              <rect
+                x={0}
+                y={0}
+                width={sheetW}
+                height={sheetH}
+                fill={showGrid ? "url(#isp-grid-lg)" : "#080e1a"}
+                stroke="#223556"
+                strokeWidth="2"
+              />
+
+              {/* POP / Region / VRF Zones */}
+              {showZones &&
+                zones.map((z) => {
+                  const isSel = selectedZoneId === z.id;
+                  return (
+                    <g key={z.id}>
+                      <rect
+                        x={z.x}
+                        y={z.y}
+                        width={z.width}
+                        height={z.height}
+                        rx={14}
+                        fill={z.color}
+                        fillOpacity={0.05}
+                        stroke={z.color}
+                        strokeWidth={isSel ? 2.5 : 1.5}
+                        strokeDasharray="10 6"
+                        strokeOpacity={isSel ? 0.95 : 0.45}
+                        style={{ cursor: "move" }}
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          pushHistory();
+                          setSelectedZoneId(z.id);
+                          setSelectedIds([]);
+                          setSelectedEdgeId(null);
+                          setRightOpen(true);
+                          setDraggingZone({
+                            id: z.id,
+                            mode: "move",
+                            sx: e.clientX,
+                            sy: e.clientY,
+                            ox: z.x,
+                            oy: z.y,
+                            ow: z.width,
+                            oh: z.height,
+                          });
+                        }}
+                      />
+                      <text x={z.x + 14} y={z.y + 20} fill={z.color} fontSize="11" fontWeight="700" letterSpacing="1">
+                        {z.label}
+                      </text>
+                      {z.subtitle && (
+                        <text x={z.x + 14} y={z.y + 34} fill="#94a3b8" fontSize="9.5">
+                          {z.subtitle}
+                        </text>
+                      )}
+                      {/* Resize corner handle */}
+                      <rect
+                        x={z.x + z.width - 12}
+                        y={z.y + z.height - 12}
+                        width={12}
+                        height={12}
+                        rx={3}
+                        fill={z.color}
+                        fillOpacity={isSel ? 0.9 : 0.4}
+                        style={{ cursor: "nwse-resize" }}
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          pushHistory();
+                          setSelectedZoneId(z.id);
+                          setDraggingZone({
+                            id: z.id,
+                            mode: "resize",
+                            sx: e.clientX,
+                            sy: e.clientY,
+                            ox: z.x,
+                            oy: z.y,
+                            ow: z.width,
+                            oh: z.height,
+                          });
+                        }}
+                      />
+                    </g>
+                  );
+                })}
+
+              {/* Links / Fiber / Power Cables */}
+              {edgeGeometry.map((g) => {
+                const { edge } = g;
+                const lm = LINK_META[edge.kind] ?? LINK_META["10g_fiber"];
+                const strokeColor = edge.color || lm.color;
+                const prop = edge.proposal ?? "existing";
+                const isSel = selectedEdgeId === edge.id;
+                const dash = prop === "proposed" || prop === "upgrade" ? "8 4" : prop === "remove" ? "4 3" : lm.dash;
+                const tag = [edge.speed, edge.label].filter(Boolean).join(" • ");
+
+                return (
+                  <g
+                    key={edge.id}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      setSelectedEdgeId(edge.id);
+                      setSelectedIds([]);
+                      setSelectedZoneId(null);
+                      setRightOpen(true);
+                    }}
+                    style={{ cursor: "pointer" }}
+                  >
+                    {/* Wide hit target */}
+                    <path d={g.pathD} fill="none" stroke="transparent" strokeWidth={14} />
+                    {/* Crisp cable stroke */}
+                    <path
+                      d={g.pathD}
+                      fill="none"
+                      stroke={strokeColor}
+                      strokeWidth={isSel ? lm.width + 2 : lm.width}
+                      strokeDasharray={dash}
+                      opacity={prop === "remove" ? 0.45 : 0.92}
+                    />
+                    {/* Midpoint label pill */}
+                    {tag && (
+                      <g transform={`translate(${g.midX}, ${g.midY})`}>
+                        <rect
+                          x={-Math.max(24, tag.length * 3.4 + 6)}
+                          y={-9}
+                          width={Math.max(48, tag.length * 6.8 + 12)}
+                          height={18}
+                          rx={9}
+                          fill="#0a1222"
+                          stroke={isSel ? "#ffffff" : strokeColor}
+                          strokeWidth={isSel ? 1.5 : 0.9}
+                        />
+                        <text textAnchor="middle" y={3.5} fill="#e2e8f0" fontSize="9.5" fontFamily="monospace">
+                          {tag}
+                        </text>
+                      </g>
+                    )}
+                    {/* A-Port / Z-Port Engineering Callouts */}
+                    {showPorts && edge.fromPort && (
+                      <text x={g.pPortX} y={g.pPortY} fill="#94a3b8" fontSize="8.5" fontFamily="monospace">
+                        {edge.fromPort}
+                      </text>
+                    )}
+                    {showPorts && edge.toPort && (
+                      <text x={g.zPortX} y={g.zPortY} fill="#94a3b8" fontSize="8.5" fontFamily="monospace">
+                        {edge.toPort}
+                      </text>
+                    )}
+                    {/* Bend handle when selected */}
+                    {isSel && (
+                      <circle
+                        cx={g.ctrlX}
+                        cy={g.ctrlY}
+                        r={7}
+                        fill="#facc15"
+                        stroke="#0a1222"
+                        strokeWidth={2}
+                        style={{ cursor: "grab" }}
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          pushHistory();
+                          setBendingEdge({
+                            edgeId: edge.id,
+                            ax: g.ax,
+                            ay: g.ay,
+                            bx: g.bx,
+                            by: g.by,
+                            nx: g.nx,
+                            ny: g.ny,
+                            baseAutoOffset: g.baseAutoOffset,
+                          });
+                        }}
+                      />
+                    )}
+                  </g>
+                );
+              })}
+
+              {/* LACP / Bundle Dotted Capsules with Auto-Summed Bandwidth */}
+              {bundles.map((b) => (
+                <g key={b.key} pointerEvents="none">
+                  <rect
+                    x={b.cx - b.w / 2}
+                    y={b.cy - b.h / 2}
+                    width={b.w}
+                    height={b.h}
+                    rx={18}
+                    fill={b.color}
+                    fillOpacity={0.09}
+                    stroke={b.color}
+                    strokeWidth={1.6}
+                    strokeDasharray="4 3"
+                  />
+                  <rect
+                    x={b.cx - b.w / 2 + 8}
+                    y={b.cy - b.h / 2 - 9}
+                    width={b.w - 16}
+                    height={15}
+                    rx={7}
+                    fill="#070c16"
+                    stroke={b.color}
+                    strokeWidth={1}
+                  />
+                  <text textAnchor="middle" x={b.cx} y={b.cy - b.h / 2 + 2} fill={b.color} fontSize="9" fontWeight="700" fontFamily="monospace">
+                    {b.title} • {b.count}×{b.capText ? ` = ${b.capText}` : " LAG"}
+                  </text>
+                </g>
+              ))}
+
+              {/* ISP Hardware Faceplate Nodes */}
+              {visibleNodes.map((n) => {
+                const dm = DEVICE_META[n.kind];
+                const isSel = selectedIds.includes(n.id);
+                const isStart = linkStart === n.id;
+                const isLocateHit =
+                  locateLower.length > 0 &&
+                  (n.label.toLowerCase().includes(locateLower) ||
+                    n.ip.toLowerCase().includes(locateLower) ||
+                    (n.asn ?? "").toLowerCase().includes(locateLower));
+                const prop = n.proposal ?? "existing";
+                const pMeta = PROPOSAL_META[prop];
+
+                return (
+                  <g
+                    key={n.id}
+                    transform={`translate(${n.x - NODE_W / 2}, ${n.y - NODE_H / 2})`}
+                    onMouseDown={(e) => handleNodeMouseDown(e, n)}
+                    style={{ cursor: tool === "link" ? "crosshair" : "move" }}
+                  >
+                    {/* Glow ring if selected/located */}
+                    {(isSel || isStart || isLocateHit) && (
+                      <rect
+                        x={-5}
+                        y={-5}
+                        width={NODE_W + 10}
+                        height={NODE_H + 10}
+                        rx={12}
+                        fill="none"
+                        stroke={isStart ? "#10b981" : isLocateHit ? "#facc15" : "#38bdf8"}
+                        strokeWidth={2}
+                        strokeDasharray={isStart ? "5 3" : undefined}
+                      />
+                    )}
+                    {/* Chassis Card */}
+                    <rect
+                      x={0}
+                      y={0}
+                      width={NODE_W}
+                      height={NODE_H}
+                      rx={8}
+                      fill={dm.bg}
+                      stroke={prop !== "existing" ? pMeta.stroke : dm.color}
+                      strokeWidth={isSel ? 2 : 1.4}
+                      strokeDasharray={pMeta.dash}
+                      opacity={prop === "remove" ? 0.55 : 1}
+                    />
+                    {/* Top Tier Header Bar */}
+                    <rect x={1} y={1} width={NODE_W - 2} height={20} rx={7} fill={dm.color} fillOpacity={0.18} />
+                    <g transform="translate(8, 3)">
+                      <HardwareIcon kind={n.kind} color={dm.color} />
+                    </g>
+                    <text x={29} y={14.5} fill={dm.color} fontSize="9" fontWeight="700" fontFamily="monospace">
+                      {dm.short}{n.asn ? ` • ${n.asn}` : ""}
+                    </text>
+                    {n.sessionId && (
+                      <circle cx={NODE_W - 10} cy={11} r={3.5} fill="#22c55e" />
+                    )}
+
+                    {/* Hostname */}
+                    <text x={10} y={37} fill="#f1f5f9" fontSize="11.5" fontWeight="700">
+                      {n.label}
+                    </text>
+                    {/* Loopback / Mgmt IP + Model */}
+                    <text x={10} y={50} fill="#93c5fd" fontSize="9.5" fontFamily="monospace">
+                      {n.ip || n.power || n.model}
+                    </text>
+                    {/* Sub-detail row */}
+                    <text x={10} y={61} fill="#94a3b8" fontSize="8.5" fontFamily="monospace">
+                      {[n.model !== (n.ip || n.power || n.model) ? n.model : "", n.ports].filter(Boolean).join(" • ").slice(0, 26)}
+                    </text>
+
+                    {/* Proposal Badge */}
+                    {pMeta.badge && (
+                      <g transform={`translate(${NODE_W - 34}, -8)`}>
+                        <rect width={32} height={14} rx={4} fill={pMeta.stroke} />
+                        <text x={16} y={10} textAnchor="middle" fill="#090d16" fontSize="8" fontWeight="800">
+                          {pMeta.badge}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+
+              {/* Marquee Box Select */}
+              {marquee && (
+                <rect
+                  x={Math.min(marquee.x1, marquee.x2)}
+                  y={Math.min(marquee.y1, marquee.y2)}
+                  width={Math.abs(marquee.x2 - marquee.x1)}
+                  height={Math.abs(marquee.y2 - marquee.y1)}
+                  fill="#38bdf8"
+                  fillOpacity={0.12}
+                  stroke="#38bdf8"
+                  strokeDasharray="5 3"
+                />
+              )}
+
+              {/* Engineering CAD Title Block & Auto-Legend */}
+              {showLegend && (
+                <g transform={`translate(${sheetW - 410}, ${sheetH - 185})`}>
+                  <rect width={390} height={165} rx={10} fill="#0c1526" stroke="#2d4269" strokeWidth={1.6} />
+                  <rect width={390} height={34} rx={10} fill="#15233e" />
+                  <text x={14} y={16} fill="#38bdf8" fontSize="11" fontWeight="800" letterSpacing="0.8">
+                    {name.toUpperCase()}
+                  </text>
+                  <text x={14} y={28} fill="#94a3b8" fontSize="8.5" fontFamily="monospace">
+                    {meta.project || "ISP Architecture"} • {meta.revision || "Rev 1.0"} • {meta.author || "NOC"}
+                  </text>
+                  <text x={14} y={53} fill="#cbd5e1" fontSize="9" fontFamily="monospace">
+                    Devices: {nodes.length}  |  Links: {edges.length}  |  Agg Capacity: {formatCapacity(totalCapacityGbps) || "N/A"}
+                  </text>
+                  <line x1={14} y1={62} x2={376} y2={62} stroke="#1f3152" />
+                  {[
+                    ["400G DWDM", "#e879f9"],
+                    ["100G LR4", "#a78bfa"],
+                    ["10G SFP+", "#38bdf8"],
+                    ["GPON/XGS", "#2dd4bf"],
+                    ["LACP Bundle", "#34d399"],
+                    ["BGP Peering", "#fb923c"],
+                    ["MPLS Ring", "#818cf8"],
+                    ["AC / DC Power", "#ef4444"],
+                  ].map(([lbl, col], i) => {
+                    const colX = 14 + (i % 2) * 182;
+                    const rowY = 78 + Math.floor(i / 2) * 20;
+                    return (
+                      <g key={lbl} transform={`translate(${colX}, ${rowY})`}>
+                        <line x1={0} y1={0} x2={22} y2={0} stroke={col} strokeWidth={3} />
+                        <text x={28} y={3.5} fill="#cbd5e1" fontSize="9.5">{lbl}</text>
+                      </g>
+                    );
+                  })}
+                </g>
+              )}
+            </g>
+          </svg>
         </div>
       </div>
 
-      {/* Right Device / Cable Inspector */}
-      {(selectedNode || selectedEdge) && (
-        <div className="w-64 shrink-0 bg-vault-panel border-l border-vault-border p-3 space-y-2.5 overflow-auto">
+      {/* Right Collapsible Engineering Properties Inspector */}
+      {rightOpen && (
+        <aside className="w-64 shrink-0 bg-vault-panel border-l border-vault-border p-3 overflow-auto space-y-2.5">
+          <div className="flex items-center justify-between border-b border-vault-border pb-1.5">
+            <span className="font-semibold text-[11px] uppercase tracking-wider text-sky-400">
+              {selectedNode ? "Device Specs" : selectedEdge ? "Link / Circuit" : selectedZone ? "POP / Zone" : "Document Meta"}
+            </span>
+            <button onClick={() => setRightOpen(false)} className="p-0.5 text-slate-400 hover:text-slate-100">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {!selectedNode && !selectedEdge && !selectedZone && (
+            <div className="space-y-2">
+              <label className="block">
+                <span className="text-[10px] text-slate-400">Project</span>
+                <input
+                  value={meta.project ?? ""}
+                  onChange={(e) => setMeta((m) => ({ ...m, project: e.target.value }))}
+                  className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 mt-0.5"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] text-slate-400">Revision</span>
+                <input
+                  value={meta.revision ?? ""}
+                  onChange={(e) => setMeta((m) => ({ ...m, revision: e.target.value }))}
+                  className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 mt-0.5 font-mono"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[10px] text-slate-400">Author / Team</span>
+                <input
+                  value={meta.author ?? ""}
+                  onChange={(e) => setMeta((m) => ({ ...m, author: e.target.value }))}
+                  className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 mt-0.5"
+                />
+              </label>
+              <button
+                onClick={async () => {
+                  await navigator.clipboard.writeText(buildMermaid({ nodes, edges, zones, meta }));
+                  pushToast("Copied Mermaid topology diagram", "success");
+                }}
+                className="w-full py-1.5 rounded border border-vault-border hover:bg-vault-surface text-slate-200"
+              >
+                Copy Mermaid Code
+              </button>
+              <button
+                onClick={() => void exportCsv()}
+                className="w-full py-1.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 font-medium"
+              >
+                Export Circuit CSV
+              </button>
+            </div>
+          )}
+
+          {selectedZone && (
+            <div className="space-y-2">
+              <input
+                value={selectedZone.label}
+                onChange={(e) => setZones((p) => p.map((z) => (z.id === selectedZone.id ? { ...z, label: e.target.value } : z)))}
+                className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 font-semibold"
+              />
+              <input
+                value={selectedZone.subtitle ?? ""}
+                onChange={(e) => setZones((p) => p.map((z) => (z.id === selectedZone.id ? { ...z, subtitle: e.target.value } : z)))}
+                placeholder="Subtitle / VRF / Ring"
+                className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {ZONE_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    onClick={() => setZones((p) => p.map((z) => (z.id === selectedZone.id ? { ...z, color: c } : z)))}
+                    className={`w-5 h-5 rounded-full border-2 ${selectedZone.color === c ? "border-white scale-110" : "border-transparent"}`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+              </div>
+              <button
+                onClick={() => {
+                  pushHistory();
+                  setZones((p) => p.filter((z) => z.id !== selectedZone.id));
+                  setSelectedZoneId(null);
+                }}
+                className="w-full py-1.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30"
+              >
+                Delete Zone
+              </button>
+            </div>
+          )}
+
           {selectedNode && (
-            <>
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-100">Device Inspector</span>
+            <div className="space-y-2">
+              <div className="flex items-center gap-1">
+                <input
+                  value={selectedNode.label}
+                  onChange={(e) => setNodes((p) => p.map((n) => (n.id === selectedNode.id ? { ...n, label: e.target.value } : n)))}
+                  className="flex-1 bg-vault-bg border border-vault-border rounded px-2 py-1 font-semibold"
+                />
                 <button
                   onClick={() => {
                     pushHistory();
-                    setNodes((p) => p.filter((x) => x.id !== selectedNode.id));
-                    setEdges((p) => p.filter((e) => e.from !== selectedNode.id && e.to !== selectedNode.id));
+                    setNodes((p) => p.filter((n) => n.id !== selectedNode.id));
+                    setEdges((p) => p.filter((ed) => ed.from !== selectedNode.id && ed.to !== selectedNode.id));
                     setSelectedIds([]);
                   }}
                   className="p-1 text-slate-400 hover:text-rose-400"
@@ -1396,33 +1890,27 @@ export function DiagramPanel() {
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
-
-              {(
-                [
-                  ["Label / Hostname", "label"],
-                  ["IP Address", "ip"],
-                  ["Model / Rating", "model"],
-                  ["Power / Load (e.g. 6kVA, 16A)", "power"],
-                  ["VLANs", "vlans"],
-                  ["Ports", "ports"],
-                ] as const
-              ).map(([lbl, key]) => (
-                <div key={key}>
-                  <label className="block text-[10px] text-slate-400 mb-0.5">{lbl}</label>
+              {[
+                { label: "Loopback / Mgmt IP", key: "ip" as const },
+                { label: "Model / Platform", key: "model" as const },
+                { label: "ASN / Domain", key: "asn" as const },
+                { label: "VLANs / VRF / IS-IS", key: "vlans" as const },
+                { label: "Ports / Slot Spec", key: "ports" as const },
+                { label: "Power / PoE Budget", key: "power" as const },
+              ].map((f) => (
+                <label key={f.key} className="block">
+                  <span className="text-[10px] text-slate-400">{f.label}</span>
                   <input
-                    value={selectedNode[key] ?? ""}
+                    value={selectedNode[f.key] ?? ""}
                     onChange={(e) =>
-                      setNodes((p) =>
-                        p.map((n) => (n.id === selectedNode.id ? { ...n, [key]: e.target.value } : n))
-                      )
+                      setNodes((p) => p.map((n) => (n.id === selectedNode.id ? { ...n, [f.key]: e.target.value } : n)))
                     }
-                    className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs outline-none focus:border-sky-400"
+                    className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 font-mono mt-0.5"
                   />
-                </div>
+                </label>
               ))}
-
-              <div>
-                <label className="block text-[10px] text-slate-400 mb-0.5">Proposal Stage</label>
+              <label className="block">
+                <span className="text-[10px] text-slate-400">Proposal State</span>
                 <select
                   value={selectedNode.proposal ?? "existing"}
                   onChange={(e) =>
@@ -1430,16 +1918,15 @@ export function DiagramPanel() {
                       p.map((n) => (n.id === selectedNode.id ? { ...n, proposal: e.target.value as ProposalState } : n))
                     )
                   }
-                  className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs"
+                  className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 mt-0.5"
                 >
                   {(Object.keys(PROPOSAL_META) as ProposalState[]).map((k) => (
                     <option key={k} value={k}>{PROPOSAL_META[k].label}</option>
                   ))}
                 </select>
-              </div>
-
-              <div>
-                <label className="block text-[10px] text-slate-400 mb-0.5">Link to Vault Session</label>
+              </label>
+              <label className="block">
+                <span className="text-[10px] text-slate-400">Linked Vault Session</span>
                 <select
                   value={selectedNode.sessionId ?? ""}
                   onChange={(e) =>
@@ -1447,54 +1934,138 @@ export function DiagramPanel() {
                       p.map((n) => (n.id === selectedNode.id ? { ...n, sessionId: e.target.value || null } : n))
                     )
                   }
-                  className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs"
+                  className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 mt-0.5"
                 >
                   <option value="">None</option>
                   {sessions.map((s) => (
                     <option key={s.id} value={s.id}>{s.name} ({s.protocol})</option>
                   ))}
                 </select>
-              </div>
-
+              </label>
               {selectedNode.sessionId && (
                 <button
                   onClick={() => launchLinkedSession(selectedNode.sessionId!)}
-                  className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold"
+                  className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded bg-emerald-500 text-slate-950 font-semibold"
                 >
-                  <Terminal className="w-3.5 h-3.5" /> Open Linked Session
+                  <Terminal className="w-3.5 h-3.5" /> SSH / Open Session
                 </button>
               )}
-            </>
+            </div>
           )}
 
           {selectedEdge && (
-            <>
+            <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-100">Cable / Power Link</span>
+                <span className="text-[10px] text-slate-400">Link Type</span>
                 <button
                   onClick={() => {
                     pushHistory();
                     setEdges((p) => p.filter((x) => x.id !== selectedEdge.id));
                     setSelectedEdgeId(null);
                   }}
-                  className="p-1 text-slate-400 hover:text-rose-400"
+                  className="p-0.5 text-slate-400 hover:text-rose-400"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <div>
-                <label className="block text-[10px] text-slate-400 mb-0.5">Cable Label</label>
+              <select
+                value={selectedEdge.kind}
+                onChange={(e) => {
+                  const k = e.target.value as LinkKind;
+                  setEdges((p) =>
+                    p.map((x) =>
+                      x.id === selectedEdge.id ? { ...x, kind: k, color: LINK_META[k].color } : x
+                    )
+                  );
+                }}
+                className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1"
+              >
+                {(Object.keys(LINK_META) as LinkKind[]).map((k) => (
+                  <option key={k} value={k}>{LINK_META[k].name}</option>
+                ))}
+              </select>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label>
+                  <span className="text-[10px] text-slate-400">A-Port</span>
+                  <input
+                    value={selectedEdge.fromPort ?? ""}
+                    onChange={(e) => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, fromPort: e.target.value } : x)))}
+                    placeholder="Hu0/0/1"
+                    className="w-full bg-vault-bg border border-vault-border rounded px-1.5 py-1 font-mono"
+                  />
+                </label>
+                <label>
+                  <span className="text-[10px] text-slate-400">Z-Port</span>
+                  <input
+                    value={selectedEdge.toPort ?? ""}
+                    onChange={(e) => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, toPort: e.target.value } : x)))}
+                    placeholder="Eth1/1"
+                    className="w-full bg-vault-bg border border-vault-border rounded px-1.5 py-1 font-mono"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label>
+                  <span className="text-[10px] text-slate-400">Speed</span>
+                  <select
+                    value={selectedEdge.speed ?? ""}
+                    onChange={(e) => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, speed: e.target.value } : x)))}
+                    className="w-full bg-vault-bg border border-vault-border rounded px-1.5 py-1"
+                  >
+                    <option value="">—</option>
+                    {SPEED_PRESETS.map((sp) => (
+                      <option key={sp} value={sp}>{sp}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span className="text-[10px] text-slate-400">LAG / Bundle</span>
+                  <input
+                    value={selectedEdge.bundleGroup ?? ""}
+                    onChange={(e) => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, bundleGroup: e.target.value || undefined } : x)))}
+                    placeholder="Po10"
+                    className="w-full bg-vault-bg border border-vault-border rounded px-1.5 py-1 font-mono"
+                  />
+                </label>
+              </div>
+              <input
+                value={selectedEdge.label}
+                onChange={(e) => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, label: e.target.value } : x)))}
+                placeholder="Label"
+                className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 font-mono"
+              />
+              <div className="grid grid-cols-2 gap-1.5">
                 <input
-                  value={selectedEdge.label}
-                  onChange={(e) =>
-                    setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, label: e.target.value } : x)))
-                  }
-                  className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs font-mono"
+                  value={selectedEdge.vlan ?? ""}
+                  onChange={(e) => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, vlan: e.target.value } : x)))}
+                  placeholder="VLAN/VRF"
+                  className="w-full bg-vault-bg border border-vault-border rounded px-1.5 py-1 font-mono"
+                />
+                <input
+                  value={selectedEdge.circuitId ?? ""}
+                  onChange={(e) => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, circuitId: e.target.value } : x)))}
+                  placeholder="Circuit ID"
+                  className="w-full bg-vault-bg border border-vault-border rounded px-1.5 py-1 font-mono"
                 />
               </div>
+              <input
+                value={selectedEdge.distance ?? ""}
+                onChange={(e) => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, distance: e.target.value } : x)))}
+                placeholder="Optical distance / loss (e.g. 14km / -9dBm)"
+                className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 font-mono"
+              />
+              <select
+                value={selectedEdge.proposal ?? "existing"}
+                onChange={(e) => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, proposal: e.target.value as ProposalState } : x)))}
+                className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1"
+              >
+                {(Object.keys(PROPOSAL_META) as ProposalState[]).map((k) => (
+                  <option key={k} value={k}>{PROPOSAL_META[k].label}</option>
+                ))}
+              </select>
               <div>
-                <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
-                  <span>Cable Bend / Angle</span>
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>Bend Angle</span>
                   <span className="font-mono">{selectedEdge.bend ?? 0}</span>
                 </div>
                 <input
@@ -1503,14 +2074,12 @@ export function DiagramPanel() {
                   max={500}
                   step={5}
                   value={selectedEdge.bend ?? 0}
-                  onChange={(e) =>
-                    setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, bend: Number(e.target.value) } : x)))
-                  }
+                  onChange={(e) => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, bend: Number(e.target.value) } : x)))}
                   className="w-full accent-sky-400"
                 />
               </div>
               <div>
-                <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
+                <div className="flex justify-between text-[10px] text-slate-400">
                   <span>Label Position</span>
                   <span className="font-mono">{Math.round((selectedEdge.labelPos ?? 0.5) * 100)}%</span>
                 </div>
@@ -1518,40 +2087,20 @@ export function DiagramPanel() {
                   type="range"
                   min={15}
                   max={85}
-                  step={1}
                   value={Math.round((selectedEdge.labelPos ?? 0.5) * 100)}
-                  onChange={(e) =>
-                    setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, labelPos: Number(e.target.value) / 100 } : x)))
-                  }
+                  onChange={(e) => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, labelPos: Number(e.target.value) / 100 } : x)))}
                   className="w-full accent-sky-400"
                 />
               </div>
-              <div>
-                <label className="block text-[10px] text-slate-400 mb-0.5">LACP / Bundle Group</label>
-                <input
-                  value={selectedEdge.bundleGroup ?? ""}
-                  onChange={(e) =>
-                    setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, bundleGroup: e.target.value || undefined } : x)))
-                  }
-                  placeholder="e.g. Po1"
-                  className="w-full bg-vault-bg border border-vault-border rounded px-2 py-1 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] text-slate-400 mb-1">Cable Color</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {CABLE_COLORS.map((col) => (
-                    <button
-                      key={col}
-                      type="button"
-                      onClick={() =>
-                        setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, color: col } : x)))
-                      }
-                      className={`w-5 h-5 rounded-full border-2 ${(selectedEdge.color || LINK_META[selectedEdge.kind].color) === col ? "border-white scale-110" : "border-transparent"}`}
-                      style={{ backgroundColor: col }}
-                    />
-                  ))}
-                </div>
+              <div className="flex flex-wrap gap-1.5">
+                {CABLE_COLORS.map((col) => (
+                  <button
+                    key={col}
+                    onClick={() => setEdges((p) => p.map((x) => (x.id === selectedEdge.id ? { ...x, color: col } : x)))}
+                    className={`w-4 h-4 rounded-full border-2 ${(selectedEdge.color || LINK_META[selectedEdge.kind].color) === col ? "border-white scale-110" : "border-transparent"}`}
+                    style={{ backgroundColor: col }}
+                  />
+                ))}
               </div>
               <button
                 onClick={() => {
@@ -1566,14 +2115,96 @@ export function DiagramPanel() {
                   setEdges((p) =>
                     p.map((x) => (x.id === selectedEdge.id ? { ...x, bundleGroup: bundle } : x)).concat(dup)
                   );
-                  pushToast(`Added parallel link to ${bundle}`, "success");
+                  pushToast(`Added parallel member to ${bundle}`, "success");
                 }}
-                className="w-full py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold"
+                className="w-full py-1.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold"
               >
-                + Add Parallel Uplink
+                + Add Parallel Uplink (LACP)
               </button>
-            </>
+            </div>
           )}
+        </aside>
+      )}
+
+      {/* BOM & Circuit Matrix Report Modal */}
+      {bomOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-4xl max-h-[85vh] bg-vault-panel border border-vault-border rounded-xl shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-vault-border flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-100">ISP BOM & Circuit Matrix — {name}</h3>
+                <p className="text-[11px] text-slate-400">
+                  {nodes.length} devices • {edges.length} links • {bundles.length} LACP bundle(s) • Aggregate Capacity: {formatCapacity(totalCapacityGbps) || "N/A"}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => void exportCsv()}
+                  className="px-3 py-1.5 rounded bg-emerald-500 text-slate-950 font-semibold flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" /> Export CSV
+                </button>
+                <button onClick={() => setBomOpen(false)} className="p-1 text-slate-400 hover:text-slate-100">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 overflow-auto space-y-4">
+              <div>
+                <h4 className="font-semibold text-sky-400 mb-2">Hardware Summary (BOM)</h4>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                  {bomByRole.map((b) => (
+                    <div key={`${b.role}-${b.model}`} className="bg-vault-bg border border-vault-border rounded-lg p-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-100 truncate" style={{ color: b.color }}>{b.role}</div>
+                        <div className="text-[10px] text-slate-400 truncate">{b.model}</div>
+                      </div>
+                      <span className="text-sm font-mono font-bold text-slate-100">×{b.count}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <h4 className="font-semibold text-emerald-400 mb-2">Circuit & Port Matrix</h4>
+                <div className="overflow-auto border border-vault-border rounded-lg">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead className="bg-vault-bg text-slate-400">
+                      <tr>
+                        <th className="p-2 border-b border-vault-border">A-End</th>
+                        <th className="p-2 border-b border-vault-border">A-Port</th>
+                        <th className="p-2 border-b border-vault-border">Z-End</th>
+                        <th className="p-2 border-b border-vault-border">Z-Port</th>
+                        <th className="p-2 border-b border-vault-border">Type</th>
+                        <th className="p-2 border-b border-vault-border">Speed</th>
+                        <th className="p-2 border-b border-vault-border">LAG</th>
+                        <th className="p-2 border-b border-vault-border">VLAN/CID</th>
+                        <th className="p-2 border-b border-vault-border">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {edges.map((e) => {
+                        const a = nodes.find((n) => n.id === e.from);
+                        const b = nodes.find((n) => n.id === e.to);
+                        return (
+                          <tr key={e.id} className="hover:bg-vault-surface/40 border-b border-vault-border/50 font-mono">
+                            <td className="p-2 text-slate-100">{a?.label ?? e.from}</td>
+                            <td className="p-2 text-slate-400">{e.fromPort || "—"}</td>
+                            <td className="p-2 text-slate-100">{b?.label ?? e.to}</td>
+                            <td className="p-2 text-slate-400">{e.toPort || "—"}</td>
+                            <td className="p-2">{LINK_META[e.kind]?.name ?? e.kind}</td>
+                            <td className="p-2 text-sky-300">{e.speed || "—"}</td>
+                            <td className="p-2 text-emerald-300">{e.bundleGroup || "—"}</td>
+                            <td className="p-2 text-slate-400">{[e.vlan, e.circuitId].filter(Boolean).join(" / ") || "—"}</td>
+                            <td className="p-2 uppercase text-[10px]">{e.proposal ?? "existing"}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

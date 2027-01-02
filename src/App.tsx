@@ -124,7 +124,8 @@ export default function App() {
   const [broadcastInput, setBroadcastInput] = useState("");
   const [newFolderName, setNewFolderName] = useState("");
   const [showFolderInput, setShowFolderInput] = useState(false);
-  const [showFilePane, setShowFilePane] = useState(true);
+  const [showFilePane, setShowFilePane] = useState(false);
+  const [showMacroBar, setShowMacroBar] = useState(false);
   const [tabMenuOpen, setTabMenuOpen] = useState(false);
   const [ctxTab, setCtxTab] = useState<{ id: string; x: number; y: number } | null>(null);
 
@@ -155,14 +156,25 @@ export default function App() {
     };
   }, [auth?.unlocked]);
 
-  // Dismiss tab menus on outside click
+  // Dismiss tab menus on outside click & toggle sidebar via Ctrl+B
   useEffect(() => {
     const closeMenus = () => {
       setTabMenuOpen(false);
       setCtxTab(null);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        const cur = useAppStore.getState().sidebarOpen;
+        useAppStore.getState().setSidebarOpen(!cur);
+      }
+    };
     window.addEventListener("click", closeMenus);
-    return () => window.removeEventListener("click", closeMenus);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", closeMenus);
+      window.removeEventListener("keydown", onKey);
+    };
   }, []);
 
   // Sleep-aware auto-lock (default 15 min inactivity, also catches laptop sleep/wake)
@@ -513,12 +525,14 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-vault-bg text-slate-100 overflow-hidden">
-      {/* Top Toolbar */}
-      <header className="h-12 px-2.5 bg-vault-panel border-b border-vault-border flex items-center gap-2 shrink-0">
+      {/* Ultra-slim Top Bar — all navigation lives inside the collapsible Sidebar (Ctrl+B) */}
+      <header className="h-9 px-2 bg-vault-panel border-b border-vault-border flex items-center gap-1.5 shrink-0">
         <button
           onClick={() => setSidebarOpen(!sidebarOpen)}
-          title={sidebarOpen ? "Hide Sidebar" : "Show Sidebar"}
-          className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
+          title={sidebarOpen ? "Hide Navigation Sidebar (Ctrl+B)" : "Show Navigation Sidebar (Ctrl+B)"}
+          className={`flex items-center gap-1 px-1.5 py-1 rounded-md text-xs transition ${
+            sidebarOpen ? "bg-vault-surface text-sky-400" : "hover:bg-vault-surface text-slate-300"
+          }`}
         >
           {sidebarOpen ? (
             <PanelLeftClose className="w-4 h-4" />
@@ -527,35 +541,35 @@ export default function App() {
           )}
         </button>
 
-        <div className="flex items-center gap-2 pr-2 border-r border-vault-border">
-          <ActLogo size={28} />
-          <span className="font-bold text-sm tracking-tight hidden sm:inline">
-            ACT <span className="text-red-500">Vault</span>
+        <div className="flex items-center gap-1.5 pr-2 border-r border-vault-border shrink-0">
+          <ActLogo size={20} />
+          <span className="font-bold text-xs tracking-tight hidden sm:inline">
+            ACT <span className="text-sky-400">Vault</span>
           </span>
         </div>
 
-        <form onSubmit={handleQuickConnect} className="flex-1 max-w-md flex items-center gap-1.5">
+        <form onSubmit={handleQuickConnect} className="flex-1 max-w-md flex items-center">
           <input
             value={quickConnect}
             onChange={(e) => setQuickConnect(e.target.value)}
             placeholder="Quick: user@host:22, ftp://, vnc://, telnet://, rdp://, https://"
-            className="w-full bg-vault-bg border border-vault-border focus:border-red-500 rounded-lg px-3 py-1.5 text-xs outline-none"
+            className="w-full bg-vault-bg border border-vault-border focus:border-sky-400 rounded-md px-2.5 py-1 text-[11px] outline-none"
           />
         </form>
 
-        <div className="flex items-center gap-0.5 ml-auto">
+        <div className="flex items-center gap-1 ml-auto shrink-0">
           {updateInfo?.update_available && (
             <button
               onClick={() => setUpdateModalOpen(true)}
               title={`Update to v${updateInfo.latest_version}`}
-              className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold mr-1 hover:bg-emerald-500/30"
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold hover:bg-emerald-500/30"
             >
-              <ArrowUpCircle className="w-3.5 h-3.5" /> v{updateInfo.latest_version}
+              <ArrowUpCircle className="w-3 h-3" /> v{updateInfo.latest_version}
             </button>
           )}
           {macroRunState?.running && (
-            <div className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold mr-1">
-              <span className="max-w-[140px] truncate">
+            <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold">
+              <span className="max-w-[120px] truncate">
                 {macroRunState.currentStep}/{macroRunState.totalSteps} {macroRunState.paused ? "PAUSED" : macroRunState.macroName}
               </span>
               <button
@@ -575,184 +589,168 @@ export default function App() {
             </div>
           )}
           {recordingMacro && (
-            <span className="flex items-center gap-1 px-2 py-1 rounded-md bg-rose-500/20 text-rose-400 text-[11px] font-semibold animate-pulse mr-1">
+            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-400 text-[10px] font-semibold animate-pulse">
               <Radio className="w-3 h-3" /> REC
             </span>
+          )}
+          {activeMacroButtons.length > 0 && (
+            <button
+              onClick={() => setShowMacroBar((v) => !v)}
+              title="Toggle pinned macro quick bar"
+              className={`p-1 rounded-md ${
+                showMacroBar ? "bg-sky-500/20 text-sky-300" : "hover:bg-vault-surface text-slate-400"
+              }`}
+            >
+              <Play className="w-3.5 h-3.5" />
+            </button>
           )}
           <button
             onClick={() => {
               setEditingSession(null);
               setSessionModalOpen(true);
             }}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold mr-1"
+            title="New Session"
+            className="flex items-center gap-1 px-2 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold"
           >
-            <Plus className="w-3.5 h-3.5" /> Session
-          </button>
-          <button
-            onClick={() =>
-              openTab({
-                id: `term-${crypto.randomUUID()}`,
-                title: shells[0]?.name ?? "PowerShell",
-                kind: "terminal",
-                protocol: "local_shell",
-                shell: shells[0],
-              })
-            }
-            title="New Local Terminal"
-            className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
-          >
-            <Terminal className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => setSerialModalOpen(true)}
-            title="Serial COM Console"
-            className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
-          >
-            <Cable className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() =>
-              openSingletonTab({
-                id: "tool-fileservers",
-                title: "FTP / TFTP",
-                kind: "fileservers",
-              })
-            }
-            title="FTP & TFTP Client / Servers"
-            className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
-          >
-            <HardDriveDownload className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() =>
-              openTab({
-                id: `browser-${crypto.randomUUID()}`,
-                title: "Browser",
-                kind: "browser",
-                url: "https://example.com",
-              })
-            }
-            title="New Isolated Browser Tab"
-            className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
-          >
-            <Globe className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() =>
-              openSingletonTab({
-                id: "tool-diagram",
-                title: "Architecture Diagram",
-                kind: "diagram",
-              })
-            }
-            title="Switch Architecture / Network Diagram Builder"
-            className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
-          >
-            <GitBranch className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() =>
-              openSingletonTab({ id: "tool-nettools", title: "Network Tools", kind: "nettools" })
-            }
-            title="Network Tools"
-            className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
-          >
-            <Network className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() =>
-              openSingletonTab({ id: "tool-macros", title: "Macros", kind: "macros" })
-            }
-            title="Macros & Custom Buttons"
-            className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
-          >
-            <Play className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() =>
-              openSingletonTab({ id: "tool-tunnels", title: "Tunnels", kind: "tunnels" })
-            }
-            title="SSH Tunnels"
-            className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
-          >
-            <Waypoints className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() =>
-              openSingletonTab({ id: "tool-creds", title: "Credentials", kind: "credentials" })
-            }
-            title="Credential Vault"
-            className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
-          >
-            <KeyRound className="w-4 h-4" />
+            <Plus className="w-3 h-3" /> Session
           </button>
           <button
             onClick={() => setShowFilePane((v) => !v)}
             title="Toggle Session Files Sidebar (SFTP / Local)"
-            className={`p-1.5 rounded-lg ${
-              showFilePane ? "bg-red-600/20 text-red-400" : "hover:bg-vault-surface text-slate-300"
+            className={`p-1 rounded-md ${
+              showFilePane ? "bg-sky-500/20 text-sky-300" : "hover:bg-vault-surface text-slate-300"
             }`}
           >
-            <FolderTree className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => setMultiExecOpen(!multiExecOpen)}
-            title="Toggle Multi-Execution Bar"
-            className={`p-1.5 rounded-lg ${
-              multiExecOpen ? "bg-red-600/20 text-red-400" : "hover:bg-vault-surface text-slate-300"
-            }`}
-          >
-            <Send className="w-4 h-4" />
-          </button>
-
-          {/* Compact Theme Selector */}
-          <div className="flex items-center gap-1 px-1.5 py-1 rounded-lg border border-vault-border bg-vault-bg ml-1" title="Switch Theme">
-            <Palette className="w-3.5 h-3.5 text-red-500 shrink-0" />
-            <select
-              value={theme}
-              onChange={(e) => setTheme(e.target.value as ThemeId)}
-              className="bg-vault-bg text-[11px] outline-none cursor-pointer text-slate-200 max-w-[115px]"
-            >
-              {THEMES.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <button
-            onClick={() =>
-              openSingletonTab({ id: "tool-help", title: "Guide & Help", kind: "help" })
-            }
-            title="Guide & Help"
-            className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
-          >
-            <HelpCircle className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() =>
-              openSingletonTab({ id: "tool-settings", title: "Settings", kind: "settings" })
-            }
-            title="Settings"
-            className="p-1.5 rounded-lg hover:bg-vault-surface text-slate-300"
-          >
-            <Settings className="w-4 h-4" />
+            <FolderTree className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={() => void handleLock()}
             title="Lock Vault"
-            className="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-300 hover:text-rose-400"
+            className="p-1 rounded-md hover:bg-rose-500/20 text-slate-300 hover:text-rose-400"
           >
-            <Lock className="w-4 h-4" />
+            <Lock className="w-3.5 h-3.5" />
           </button>
         </div>
       </header>
 
       <div className="flex-1 flex overflow-hidden">
-        {/* Left Sidebar (Collapsible) */}
+        {/* Left Collapsible Navigation & Sessions Sidebar (hidden by default; Ctrl+B) */}
         {sidebarOpen && (
           <aside className="w-64 shrink-0 bg-vault-panel border-r border-vault-border flex flex-col overflow-hidden">
+            {/* Compact App Navigation moved into Sidebar */}
+            <div className="p-2 border-b border-vault-border space-y-1.5">
+              <div className="text-[9px] uppercase tracking-wider text-slate-500 font-semibold px-1">
+                Tools & Workspace
+              </div>
+              <div className="grid grid-cols-3 gap-1 text-[10px]">
+                {[
+                  {
+                    label: "Terminal",
+                    icon: <Terminal className="w-3.5 h-3.5" />,
+                    onClick: () =>
+                      openTab({
+                        id: `term-${crypto.randomUUID()}`,
+                        title: shells[0]?.name ?? "PowerShell",
+                        kind: "terminal",
+                        protocol: "local_shell",
+                        shell: shells[0],
+                      }),
+                  },
+                  {
+                    label: "Serial",
+                    icon: <Cable className="w-3.5 h-3.5" />,
+                    onClick: () => setSerialModalOpen(true),
+                  },
+                  {
+                    label: "Browser",
+                    icon: <Globe className="w-3.5 h-3.5" />,
+                    onClick: () =>
+                      openTab({
+                        id: `browser-${crypto.randomUUID()}`,
+                        title: "Browser",
+                        kind: "browser",
+                        url: "https://example.com",
+                      }),
+                  },
+                  {
+                    label: "FTP/TFTP",
+                    icon: <HardDriveDownload className="w-3.5 h-3.5" />,
+                    onClick: () =>
+                      openSingletonTab({
+                        id: "tool-fileservers",
+                        title: "FTP / TFTP",
+                        kind: "fileservers",
+                      }),
+                  },
+                  {
+                    label: "ISP Diagram",
+                    icon: <GitBranch className="w-3.5 h-3.5 text-sky-400" />,
+                    onClick: () =>
+                      openSingletonTab({
+                        id: "tool-diagram",
+                        title: "ISP Architecture",
+                        kind: "diagram",
+                      }),
+                  },
+                  {
+                    label: "Net Tools",
+                    icon: <Network className="w-3.5 h-3.5" />,
+                    onClick: () =>
+                      openSingletonTab({ id: "tool-nettools", title: "Network Tools", kind: "nettools" }),
+                  },
+                  {
+                    label: "Macros",
+                    icon: <Play className="w-3.5 h-3.5" />,
+                    onClick: () =>
+                      openSingletonTab({ id: "tool-macros", title: "Macros", kind: "macros" }),
+                  },
+                  {
+                    label: "Tunnels",
+                    icon: <Waypoints className="w-3.5 h-3.5" />,
+                    onClick: () =>
+                      openSingletonTab({ id: "tool-tunnels", title: "Tunnels", kind: "tunnels" }),
+                  },
+                  {
+                    label: "Creds",
+                    icon: <KeyRound className="w-3.5 h-3.5" />,
+                    onClick: () =>
+                      openSingletonTab({ id: "tool-creds", title: "Credentials", kind: "credentials" }),
+                  },
+                  {
+                    label: "Multi-Exec",
+                    icon: <Send className="w-3.5 h-3.5" />,
+                    active: multiExecOpen,
+                    onClick: () => setMultiExecOpen(!multiExecOpen),
+                  },
+                  {
+                    label: "Guide",
+                    icon: <HelpCircle className="w-3.5 h-3.5" />,
+                    onClick: () =>
+                      openSingletonTab({ id: "tool-help", title: "Guide & Help", kind: "help" }),
+                  },
+                  {
+                    label: "Settings",
+                    icon: <Settings className="w-3.5 h-3.5" />,
+                    onClick: () =>
+                      openSingletonTab({ id: "tool-settings", title: "Settings", kind: "settings" }),
+                  },
+                ].map((nav) => (
+                  <button
+                    key={nav.label}
+                    onClick={nav.onClick}
+                    className={`flex flex-col items-center gap-0.5 py-1.5 px-1 rounded-lg border transition ${
+                      nav.active
+                        ? "bg-sky-500/20 border-sky-400/50 text-sky-300"
+                        : "bg-vault-bg/70 border-vault-border/60 text-slate-300 hover:bg-vault-surface"
+                    }`}
+                  >
+                    {nav.icon}
+                    <span className="truncate max-w-full">{nav.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="grid grid-cols-4 border-b border-vault-border text-[10px] font-medium">
               {[
                 { id: "sessions", label: "Sessions", icon: <Monitor className="w-3.5 h-3.5" /> },
@@ -763,9 +761,9 @@ export default function App() {
                 <button
                   key={item.id}
                   onClick={() => setSidebarTab(item.id as SidebarSection)}
-                  className={`flex flex-col items-center gap-0.5 py-2 border-b-2 transition ${
+                  className={`flex flex-col items-center gap-0.5 py-1.5 border-b-2 transition ${
                     sidebarTab === item.id
-                      ? "border-red-500 text-red-400 bg-red-500/5"
+                      ? "border-sky-400 text-sky-400 bg-sky-500/5"
                       : "border-transparent text-slate-400 hover:text-slate-200"
                   }`}
                 >
@@ -1244,13 +1242,29 @@ export default function App() {
                 </>
               )}
             </div>
+
+            {/* Compact Theme Picker inside Sidebar Footer */}
+            <div className="p-2 border-t border-vault-border flex items-center gap-1.5 shrink-0">
+              <Palette className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <select
+                value={theme}
+                onChange={(e) => setTheme(e.target.value as ThemeId)}
+                className="flex-1 bg-vault-bg border border-vault-border rounded px-2 py-1 text-[11px] outline-none cursor-pointer text-slate-200"
+              >
+                {THEMES.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           </aside>
         )}
 
         {/* Main Workspace */}
         <main className="flex-1 flex flex-col overflow-hidden min-w-0">
-          {/* Tab bar with multi-tab close controls */}
-          <div className="h-9 bg-vault-panel/80 border-b border-vault-border flex items-center shrink-0 relative">
+          {/* Slim Tab bar with multi-tab close controls */}
+          <div className="h-8 bg-vault-panel/80 border-b border-vault-border flex items-center shrink-0 relative">
             <div className="flex-1 flex items-center overflow-x-auto px-1 gap-1 h-full">
               {tabs.map((tab) => {
                 const isActive = tab.id === activeTabId;
@@ -1372,9 +1386,9 @@ export default function App() {
             )}
           </div>
 
-          {/* Custom Macro Quick-Trigger Buttons Bar */}
-          {activeMacroButtons.length > 0 && (
-            <div className="px-2.5 py-1 bg-vault-panel/60 border-b border-vault-border flex items-center gap-1.5 overflow-x-auto shrink-0">
+          {/* Custom Macro Quick-Trigger Buttons Bar (hidden by default for max monitor space) */}
+          {showMacroBar && activeMacroButtons.length > 0 && (
+            <div className="px-2 py-0.5 bg-vault-panel/60 border-b border-vault-border flex items-center gap-1.5 overflow-x-auto shrink-0">
               <span className="text-[10px] uppercase tracking-wider text-slate-500 shrink-0">
                 Macros:
               </span>
@@ -1386,7 +1400,7 @@ export default function App() {
                     key={btn.macroId}
                     onClick={() => void replayMacro(macro)}
                     title={`Trigger macro: ${macro.name}`}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold text-white shrink-0 hover:opacity-90 shadow"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold text-white shrink-0 hover:opacity-90"
                     style={{ backgroundColor: btn.color }}
                   >
                     <Play className="w-2.5 h-2.5 fill-current" />
@@ -1394,6 +1408,12 @@ export default function App() {
                   </button>
                 );
               })}
+              <button
+                onClick={() => setShowMacroBar(false)}
+                className="ml-auto p-0.5 text-slate-400 hover:text-slate-100"
+              >
+                <X className="w-3 h-3" />
+              </button>
             </div>
           )}
 
@@ -1525,19 +1545,20 @@ export default function App() {
         )}
       </div>
 
-      {/* Status bar */}
-      <footer className="h-6 px-3 bg-vault-panel border-t border-vault-border flex items-center justify-between text-[10px] text-slate-400 shrink-0">
+      {/* Ultra-slim Status bar */}
+      <footer className="h-5 px-2.5 bg-vault-panel border-t border-vault-border flex items-center justify-between text-[10px] text-slate-400 shrink-0">
         <div className="flex items-center gap-3">
-          <span className="text-emerald-400">● Vault Unlocked (AES-256-GCM)</span>
-          <span>{auth.portable_mode ? "Portable Mode" : "Desktop Mode"}</span>
+          <span className="text-emerald-400">● Unlocked</span>
+          <span>{auth.portable_mode ? "Portable" : "Desktop"}</span>
           {syncedFileMode && (
-            <span className="text-red-400">
-              Files: {syncedFileMode.mode.toUpperCase()} ({syncedFileMode.title})
+            <span className="text-sky-400">
+              Files: {syncedFileMode.mode.toUpperCase()}
             </span>
           )}
+          <span className="hidden md:inline text-slate-500">Ctrl+B: Sidebar</span>
         </div>
         <div>
-          v0.7.3 • Tabs: {tabs.length} • Sessions: {sessions.length}
+          v0.7.4 • Tabs: {tabs.length} • Sessions: {sessions.length}
         </div>
       </footer>
 

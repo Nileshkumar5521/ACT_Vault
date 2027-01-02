@@ -61,6 +61,7 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
   const [urlInput, setUrlInput] = useState(tab.url ?? "https://example.com");
   const [liveUrl, setLiveUrl] = useState(tab.url ?? "https://example.com");
   const [zoom, setZoom] = useState(1);
+  const [showAutofillBar, setShowAutofillBar] = useState(false);
   const [credsOpen, setCredsOpen] = useState(false);
   const [creds, setCreds] = useState<BrowserCredItem[]>([]);
   const [showAllCreds, setShowAllCreds] = useState(false);
@@ -284,20 +285,20 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
 
   return (
     <div className={`w-full h-full flex flex-col bg-vault-bg ${active ? "flex" : "hidden"}`}>
-      {/* Address Toolbar */}
-      <div className="flex items-center gap-1.5 px-3 py-2 bg-vault-panel border-b border-vault-border">
-        <button onClick={() => void api.browserAction(tab.id, "back")} title="Back" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
-          <ArrowLeft className="w-4 h-4" />
+      {/* Ultra-slim Address Toolbar for maximum monitor height */}
+      <div className="flex items-center gap-1 px-2 py-1 bg-vault-panel border-b border-vault-border shrink-0">
+        <button onClick={() => void api.browserAction(tab.id, "back")} title="Back" className="p-1 rounded hover:bg-vault-surface text-slate-300">
+          <ArrowLeft className="w-3.5 h-3.5" />
         </button>
-        <button onClick={() => void api.browserAction(tab.id, "forward")} title="Forward" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
-          <ArrowRight className="w-4 h-4" />
+        <button onClick={() => void api.browserAction(tab.id, "forward")} title="Forward" className="p-1 rounded hover:bg-vault-surface text-slate-300">
+          <ArrowRight className="w-3.5 h-3.5" />
         </button>
-        <button onClick={() => void api.browserAction(tab.id, "reload")} title="Reload" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
-          <RotateCw className="w-4 h-4" />
+        <button onClick={() => void api.browserAction(tab.id, "reload")} title="Reload" className="p-1 rounded hover:bg-vault-surface text-slate-300">
+          <RotateCw className="w-3.5 h-3.5" />
         </button>
 
-        <form onSubmit={navigate} className="flex-1 flex items-center gap-2 bg-vault-bg border border-vault-border focus-within:border-sky-400 rounded-lg px-2.5 py-1">
-          <Globe className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+        <form onSubmit={navigate} className="flex-1 flex items-center gap-1.5 bg-vault-bg border border-vault-border focus-within:border-sky-400 rounded-md px-2 py-0.5">
+          <Globe className="w-3 h-3 text-sky-400 shrink-0" />
           <input
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
@@ -307,87 +308,88 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
         </form>
 
         <button
-          onClick={() => toggleCredsModal(true)}
-          title="Manage saved logins (cookies & sessions persist automatically)"
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 text-xs font-medium"
+          onClick={() => setShowAutofillBar((v) => !v)}
+          title={showAutofillBar ? "Hide Autofill bar" : "Show Saved Logins / Autofill bar"}
+          className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition ${
+            showAutofillBar
+              ? "bg-amber-500/25 border-amber-400/50 text-amber-200"
+              : "bg-vault-bg border-vault-border text-slate-300 hover:bg-vault-surface"
+          }`}
         >
-          <KeyRound className="w-3.5 h-3.5" />
-          <span>Logins</span>
+          <KeyRound className="w-3 h-3" />
           {siteCreds.length > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[10px] font-bold">
+            <span className="px-1 rounded-full bg-amber-400 text-slate-950 text-[9px] font-bold leading-tight">
               {siteCreds.length}
             </span>
           )}
         </button>
 
-        <div className="flex items-center gap-0.5 px-1 border border-vault-border rounded-lg bg-vault-bg">
-          <button onClick={() => void applyZoom(zoom - 0.1)} title="Zoom out" className="p-1 rounded hover:bg-vault-surface text-slate-300">
-            <ZoomOut className="w-3.5 h-3.5" />
+        <div className="flex items-center gap-0.5 px-0.5 border border-vault-border rounded-md bg-vault-bg">
+          <button onClick={() => void applyZoom(zoom - 0.1)} title="Zoom out" className="p-0.5 rounded hover:bg-vault-surface text-slate-300">
+            <ZoomOut className="w-3 h-3" />
           </button>
-          <button onClick={() => void applyZoom(1)} title="Reset zoom" className="px-1.5 text-[10px] font-mono text-slate-300 hover:text-sky-400">
+          <button onClick={() => void applyZoom(1)} title="Reset zoom" className="px-1 text-[10px] font-mono text-slate-300 hover:text-sky-400">
             {Math.round(zoom * 100)}%
           </button>
-          <button onClick={() => void applyZoom(zoom + 0.1)} title="Zoom in" className="p-1 rounded hover:bg-vault-surface text-slate-300">
-            <ZoomIn className="w-3.5 h-3.5" />
+          <button onClick={() => void applyZoom(zoom + 0.1)} title="Zoom in" className="p-0.5 rounded hover:bg-vault-surface text-slate-300">
+            <ZoomIn className="w-3 h-3" />
           </button>
         </div>
 
-        <button onClick={() => void addBookmark()} title="Bookmark this URL" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
-          <BookmarkPlus className="w-4 h-4" />
+        <button onClick={() => void addBookmark()} title="Bookmark this URL" className="p-1 rounded hover:bg-vault-surface text-slate-300">
+          <BookmarkPlus className="w-3.5 h-3.5" />
         </button>
-        <button onClick={() => void api.openExternalUrl(liveUrl || urlInput)} title="Open externally" className="flex items-center gap-1 px-2 py-1.5 rounded hover:bg-vault-surface text-slate-300 text-xs">
-          <ExternalLink className="w-3.5 h-3.5" /> External
+        <button onClick={() => void api.openExternalUrl(liveUrl || urlInput)} title="Open externally" className="p-1 rounded hover:bg-vault-surface text-slate-300">
+          <ExternalLink className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      {/* Inline Browser-Style Selectable Saved Logins Bar (never covered by WebView2!) */}
-      <div className="px-3 py-1.5 bg-slate-900/90 border-b border-vault-border flex items-center gap-2 text-[11px] overflow-x-auto shrink-0">
-        {siteCreds.length > 0 ? (
-          <>
-            <span className="flex items-center gap-1 text-emerald-300 font-medium shrink-0">
-              <Sparkles className="w-3.5 h-3.5" /> Click to fill login:
-            </span>
-            {siteCreds.map((c) => (
-              <button
-                key={c.id}
-                onClick={() => void fillDirectly(c)}
-                title={`Click to write username "${c.username}" and password into this page`}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 transition shrink-0"
-              >
-                <User className="w-3 h-3" />
-                <span className="font-semibold">{c.username}</span>
-                {c.label && c.label !== c.origin && c.label !== extractHost(c.origin) && (
-                  <span className="text-emerald-400/80">({c.label})</span>
-                )}
-                {c.has_password && <span className="text-slate-400 font-mono">••••</span>}
-              </button>
-            ))}
-            <button
-              onClick={() => toggleCredsModal(true)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-vault-border text-slate-300 hover:bg-vault-surface shrink-0 ml-auto"
-            >
-              <Plus className="w-3 h-3" /> Manage
-            </button>
-          </>
-        ) : (
-          <>
+      {/* Inline Saved Logins / Autofill Bar — HIDDEN by default to maximize monitor space */}
+      {showAutofillBar && (
+        <div className="px-2.5 py-1 bg-slate-900/95 border-b border-vault-border flex items-center gap-1.5 text-[11px] overflow-x-auto shrink-0">
+          {siteCreds.length > 0 ? (
+            <>
+              <span className="flex items-center gap-1 text-emerald-300 font-medium shrink-0">
+                <Sparkles className="w-3 h-3" /> Fill:
+              </span>
+              {siteCreds.map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => void fillDirectly(c)}
+                  title={`Click to write username "${c.username}" and password into this page`}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 transition shrink-0"
+                >
+                  <User className="w-2.5 h-2.5" />
+                  <span className="font-semibold">{c.username}</span>
+                  {c.has_password && <span className="text-slate-400 font-mono">••••</span>}
+                </button>
+              ))}
+            </>
+          ) : (
             <span className="flex items-center gap-1.5 text-slate-400 shrink-0">
-              <Cookie className="w-3.5 h-3.5 text-sky-400" />
-              Cookies & sessions stay saved automatically.
+              <Cookie className="w-3 h-3 text-sky-400" />
+              No saved logins for {extractHost(currentOrigin) || "this site"}.
+              <ShieldCheck className="w-3 h-3 text-emerald-400 ml-1" />
+              Cookies persist automatically.
             </span>
-            <span className="hidden md:flex items-center gap-1 text-slate-500 shrink-0">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              Save a username & password for quick 1-click autofill:
-            </span>
+          )}
+          <div className="flex items-center gap-1 ml-auto shrink-0">
             <button
               onClick={() => toggleCredsModal(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 shrink-0 ml-auto"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300"
             >
-              <Plus className="w-3 h-3" /> Save Login for {extractHost(currentOrigin) || "this site"}
+              <Plus className="w-2.5 h-2.5" /> Manage / Save
             </button>
-          </>
-        )}
-      </div>
+            <button
+              onClick={() => setShowAutofillBar(false)}
+              title="Hide autofill bar"
+              className="p-0.5 rounded text-slate-400 hover:text-slate-100"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Native Child WebView2 Viewport */}
       <div ref={viewportRef} className="flex-1 relative bg-slate-950">

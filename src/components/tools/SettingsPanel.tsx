@@ -7,7 +7,7 @@ import { useAppStore } from "../../stores/appStore";
 
 export function SettingsPanel() {
   const { auth, theme, setTheme, updateInfo, setUpdateInfo, loadAuth, pushToast } = useAppStore();
-  const [appVersion, setAppVersion] = useState("0.7.3");
+  const [appVersion, setAppVersion] = useState("0.7.4");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [currentPw, setCurrentPw] = useState("");

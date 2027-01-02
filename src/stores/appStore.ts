@@ -25,6 +25,14 @@ interface Toast {
   tone: "info" | "success" | "error";
 }
 
+function loadSidebarOpen(): boolean {
+  try {
+    return localStorage.getItem("act_vault_sidebar_open") === "1";
+  } catch {
+    return false;
+  }
+}
+
 function loadTheme(): ThemeId {
   try {
     const v = localStorage.getItem("act_vault_theme");
@@ -167,7 +175,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   auth: null,
   loadingAuth: true,
   theme: initialTheme,
-  sidebarOpen: true,
+  sidebarOpen: loadSidebarOpen(),
   macroButtons: loadMacroButtons(),
   folders: [],
   sessions: [],
@@ -199,7 +207,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
     set({ theme: resolved });
   },
-  setSidebarOpen: (open) => set({ sidebarOpen: open }),
+  setSidebarOpen: (open) => {
+    try {
+      localStorage.setItem("act_vault_sidebar_open", open ? "1" : "0");
+    } catch {
+      // ignore
+    }
+    set({ sidebarOpen: open });
+  },
   setOverlayOpen: (open) => {
     set({ overlayOpen: open });
     if (open) {
