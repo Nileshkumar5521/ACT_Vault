@@ -41,6 +41,7 @@ fn normalize_url(raw: &str) -> AppResult<Url> {
 }
 
 /// Create or update an isolated child WebView2 inside the main window.
+/// Uses a persistent data directory so cookies and site sessions persist like a normal browser.
 /// Always runs inside an async command to avoid Windows WebView2 deadlocks.
 pub fn open_or_update(
     app: &AppHandle,
@@ -55,7 +56,6 @@ pub fn open_or_update(
     if let Some(existing) = app.get_webview(&label) {
         existing.set_position(LogicalPosition::new(bounds.x, bounds.y))?;
         existing.set_size(LogicalSize::new(bounds.width.max(50.0), bounds.height.max(50.0)))?;
-        existing.navigate(url)?;
         existing.show()?;
         return Ok(url_str);
     }
@@ -64,7 +64,15 @@ pub fn open_or_update(
         .get_window("main")
         .ok_or_else(|| AppError::NotFound("Main window".into()))?;
 
-    let webview_builder = WebviewBuilder::new(label, WebviewUrl::External(url));
+    let profile_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("./data"))
+        .join("browser_profile");
+    let _ = std::fs::create_dir_all(&profile_dir);
+
+    let webview_builder = WebviewBuilder::new(label, WebviewUrl::External(url))
+        .data_directory(profile_dir);
     window.add_child(
         webview_builder,
         LogicalPosition::new(bounds.x, bounds.y),
@@ -72,6 +80,14 @@ pub fn open_or_update(
     )?;
 
     Ok(url_str)
+}
+
+pub fn get_url(app: &AppHandle, tab_id: &str) -> AppResult<Option<String>> {
+    let label = sanitize_label(tab_id);
+    if let Some(wv) = app.get_webview(&label) {
+        return Ok(wv.url().ok().map(|u| u.to_string()));
+    }
+    Ok(None)
 }
 
 pub fn set_bounds(app: &AppHandle, tab_id: &str, bounds: BrowserBounds) -> AppResult<()> {
@@ -120,27 +136,54 @@ pub fn autofill_login(
     let script = format!(
         r#"(function() {{
           function setVal(el, val) {{
-            if (!el) return;
+            if (!el) return false;
             var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
             var desc = Object.getOwnPropertyDescriptor(proto, 'value');
             if (desc && desc.set) desc.set.call(el, val);
             else el.value = val;
             el.dispatchEvent(new Event('input', {{ bubbles: true }}));
             el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+            return true;
           }}
-          var pw = document.querySelector('input[type="password"]:not([disabled])');
+          function isVisible(el) {{
+            if (!el || el.disabled || el.readOnly) return false;
+            var r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          }}
+          var allPws = Array.prototype.slice.call(document.querySelectorAll('input[type="password"]'));
+          var pw = allPws.find(isVisible) || allPws[0] || null;
           var user = null;
+          var allInputs = Array.prototype.slice.call(document.querySelectorAll(
+            'input[type="email"], input[type="text"], input[type="tel"], input:not([type])'
+          ));
           if (pw && pw.form) {{
-            var cands = pw.form.querySelectorAll('input[type="text"], input[type="email"], input:not([type])');
-            for (var i = 0; i < cands.length; i++) {{
-              if (cands[i].offsetParent !== null) {{ user = cands[i]; break; }}
+            var formInputs = Array.prototype.slice.call(pw.form.querySelectorAll(
+              'input[type="email"], input[type="text"], input[type="tel"], input:not([type])'
+            ));
+            user = formInputs.find(isVisible) || null;
+          }}
+          if (!user && pw) {{
+            var pwIdx = Array.prototype.indexOf.call(document.querySelectorAll('input'), pw);
+            var inputsAll = Array.prototype.slice.call(document.querySelectorAll('input'));
+            for (var j = pwIdx - 1; j >= 0; j--) {{
+              var cand = inputsAll[j];
+              var t = (cand.type || 'text').toLowerCase();
+              if ((t === 'text' || t === 'email' || t === 'tel') && isVisible(cand)) {{
+                user = cand;
+                break;
+              }}
             }}
           }}
           if (!user) {{
-            user = document.querySelector('input[type="email"], input[name*="user" i], input[name*="login" i], input[id*="user" i], input[type="text"]');
+            user = allInputs.find(function(el) {{
+              var hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.autocomplete || '')).toLowerCase();
+              return isVisible(el) && /(user|email|login|account|id)/.test(hint);
+            }}) || allInputs.find(isVisible) || null;
           }}
-          setVal(user, {user_js});
-          setVal(pw, {pass_js});
+          var filledUser = setVal(user, {user_js});
+          var filledPw = setVal(pw, {pass_js});
+          if (filledPw && pw) pw.focus();
+          else if (filledUser && user) user.focus();
         }})();"#
     );
     wv.eval(&script)?;

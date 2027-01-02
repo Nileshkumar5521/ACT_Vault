@@ -7,7 +7,7 @@ import {
   ExternalLink,
   BookmarkPlus,
   Globe,
-  ShieldAlert,
+  ShieldCheck,
   ZoomIn,
   ZoomOut,
   KeyRound,
@@ -15,7 +15,9 @@ import {
   Trash2,
   Copy,
   Sparkles,
+  User,
   X,
+  Cookie,
 } from "lucide-react";
 import { api, extractErrorMessage } from "../../lib/ipc";
 import type { BrowserCredItem, WorkspaceTab } from "../../lib/types";
@@ -35,13 +37,34 @@ function extractOrigin(raw: string): string {
   }
 }
 
+function extractHost(raw: string): string {
+  try {
+    const u = new URL(raw.includes("://") ? raw : `https://${raw}`);
+    return u.hostname.toLowerCase();
+  } catch {
+    return raw.trim().toLowerCase();
+  }
+}
+
+function originMatches(savedOrigin: string, currentUrl: string): boolean {
+  const curOrig = extractOrigin(currentUrl).toLowerCase();
+  const savOrig = extractOrigin(savedOrigin).toLowerCase();
+  if (curOrig === savOrig) return true;
+  const curHost = extractHost(currentUrl);
+  const savHost = extractHost(savedOrigin);
+  if (!curHost || !savHost) return false;
+  return curHost === savHost || curHost.endsWith(`.${savHost}`) || savHost.endsWith(`.${curHost}`);
+}
+
 export function BrowserPane({ tab, active }: BrowserPaneProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [urlInput, setUrlInput] = useState(tab.url ?? "https://example.com");
+  const [liveUrl, setLiveUrl] = useState(tab.url ?? "https://example.com");
   const [zoom, setZoom] = useState(1);
   const [credsOpen, setCredsOpen] = useState(false);
   const [creds, setCreds] = useState<BrowserCredItem[]>([]);
   const [showAllCreds, setShowAllCreds] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [newUser, setNewUser] = useState("");
   const [newPass, setNewPass] = useState("");
   const [newLabel, setNewLabel] = useState("");
@@ -50,7 +73,7 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
   const setOverlayOpen = useAppStore((s) => s.setOverlayOpen);
   const { updateTabUrl, loadVaultData, pushToast } = useAppStore();
 
-  const currentOrigin = extractOrigin(urlInput);
+  const currentOrigin = extractOrigin(liveUrl || urlInput);
 
   const loadCreds = async () => {
     try {
@@ -60,16 +83,45 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
     }
   };
 
+  // Load saved logins immediately so the cookie-style quick-select bar is ready on every page
   useEffect(() => {
-    if (credsOpen) {
+    if (active) {
       void loadCreds();
     }
-  }, [credsOpen]);
+  }, [active, credsOpen]);
+
+  // Periodically sync real URL from child WebView2 (so clicking links updates matching saved logins!)
+  useEffect(() => {
+    if (!active || overlayOpen || credsOpen) return;
+    const poll = setInterval(() => {
+      void api
+        .browserGetUrl(tab.id)
+        .then((u) => {
+          if (u && u !== liveUrl && (u.startsWith("http://") || u.startsWith("https://"))) {
+            setLiveUrl(u);
+            setUrlInput(u);
+            try {
+              updateTabUrl(tab.id, u, new URL(u).hostname);
+            } catch {
+              // ignore
+            }
+          }
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => clearInterval(poll);
+  }, [active, overlayOpen, credsOpen, tab.id, liveUrl]);
 
   // Pause child WebView2 whenever the Saved Logins modal is open so native WebView2 doesn't cover it
   const toggleCredsModal = (open: boolean) => {
     setCredsOpen(open);
     setOverlayOpen(open);
+    if (!open) {
+      setEditingId(null);
+      setNewUser("");
+      setNewPass("");
+      setNewLabel("");
+    }
   };
 
   const applyZoom = async (next: number) => {
@@ -132,6 +184,7 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
     try {
       const finalUrl = await api.browserNavigate(tab.id, urlInput);
       setUrlInput(finalUrl);
+      setLiveUrl(finalUrl);
       let hostTitle = finalUrl;
       try {
         hostTitle = new URL(finalUrl).hostname;
@@ -139,23 +192,25 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
         // ignore
       }
       updateTabUrl(tab.id, finalUrl, hostTitle);
+      void loadCreds();
     } catch (err) {
       pushToast(extractErrorMessage(err), "error");
     }
   };
 
   const addBookmark = async () => {
+    const targetUrl = liveUrl || urlInput;
     try {
-      let title = urlInput;
+      let title = targetUrl;
       try {
-        title = new URL(urlInput.startsWith("http") ? urlInput : `https://${urlInput}`).hostname;
+        title = new URL(targetUrl.startsWith("http") ? targetUrl : `https://${targetUrl}`).hostname;
       } catch {
         // ignore
       }
       await api.upsertBookmark({
         folder: "General",
         title,
-        url: urlInput,
+        url: targetUrl,
         tags: [],
         pinned: false,
       });
@@ -171,32 +226,37 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
     if (!newUser.trim()) return;
     try {
       await api.upsertBrowserCred({
+        id: editingId,
         origin: currentOrigin,
-        label: newLabel.trim() || currentOrigin,
+        label: newLabel.trim() || extractHost(currentOrigin) || currentOrigin,
         username: newUser.trim(),
         password: newPass || null,
       });
+      setEditingId(null);
       setNewUser("");
       setNewPass("");
       setNewLabel("");
       await loadCreds();
-      pushToast(`Login saved (encrypted) for ${currentOrigin}`, "success");
+      pushToast(`Login saved for ${extractHost(currentOrigin)}`, "success");
     } catch (err) {
       pushToast(extractErrorMessage(err), "error");
     }
   };
 
-  const autofill = async (cred: BrowserCredItem) => {
+  const fillDirectly = async (cred: BrowserCredItem) => {
+    try {
+      await api.browserAutofillCred(tab.id, cred.id);
+      pushToast(`Filled username & password for ${cred.username}`, "success");
+    } catch (err) {
+      pushToast(extractErrorMessage(err), "error");
+    }
+  };
+
+  const autofillFromModal = async (cred: BrowserCredItem) => {
     toggleCredsModal(false);
-    // Allow native child webview to become visible first
-    setTimeout(async () => {
-      try {
-        await api.browserAutofillCred(tab.id, cred.id);
-        pushToast(`Auto-filled login for ${cred.username}`, "success");
-      } catch (err) {
-        pushToast(extractErrorMessage(err), "error");
-      }
-    }, 120);
+    setTimeout(() => {
+      void fillDirectly(cred);
+    }, 140);
   };
 
   const copyPass = async (cred: BrowserCredItem) => {
@@ -219,16 +279,12 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
     }
   };
 
-  const matchingCreds = showAllCreds
-    ? creds
-    : creds.filter(
-        (c) =>
-          currentOrigin.toLowerCase().includes(c.origin.toLowerCase()) ||
-          c.origin.toLowerCase().includes(currentOrigin.toLowerCase())
-      );
+  const siteCreds = creds.filter((c) => originMatches(c.origin, liveUrl || urlInput));
+  const displayedCreds = showAllCreds ? creds : siteCreds;
 
   return (
     <div className={`w-full h-full flex flex-col bg-vault-bg ${active ? "flex" : "hidden"}`}>
+      {/* Address Toolbar */}
       <div className="flex items-center gap-1.5 px-3 py-2 bg-vault-panel border-b border-vault-border">
         <button onClick={() => void api.browserAction(tab.id, "back")} title="Back" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
           <ArrowLeft className="w-4 h-4" />
@@ -252,10 +308,16 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
 
         <button
           onClick={() => toggleCredsModal(true)}
-          title="Saved Logins & Autofill (encrypted in vault)"
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 text-xs font-medium"
+          title="Manage saved logins (cookies & sessions persist automatically)"
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 text-xs font-medium"
         >
-          <KeyRound className="w-3.5 h-3.5" /> Logins
+          <KeyRound className="w-3.5 h-3.5" />
+          <span>Logins</span>
+          {siteCreds.length > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[10px] font-bold">
+              {siteCreds.length}
+            </span>
+          )}
         </button>
 
         <div className="flex items-center gap-0.5 px-1 border border-vault-border rounded-lg bg-vault-bg">
@@ -273,16 +335,61 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
         <button onClick={() => void addBookmark()} title="Bookmark this URL" className="p-1.5 rounded hover:bg-vault-surface text-slate-300">
           <BookmarkPlus className="w-4 h-4" />
         </button>
-        <button onClick={() => void api.openExternalUrl(urlInput)} title="Open externally" className="flex items-center gap-1 px-2 py-1.5 rounded hover:bg-vault-surface text-slate-300 text-xs">
+        <button onClick={() => void api.openExternalUrl(liveUrl || urlInput)} title="Open externally" className="flex items-center gap-1 px-2 py-1.5 rounded hover:bg-vault-surface text-slate-300 text-xs">
           <ExternalLink className="w-3.5 h-3.5" /> External
         </button>
       </div>
 
-      <div className="px-3 py-1 bg-slate-900/80 border-b border-vault-border flex items-center gap-1.5 text-[11px] text-slate-400">
-        <ShieldAlert className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-        Isolated child WebView2 — websites cannot read vault secrets; Autofill runs only when you click it.
+      {/* Inline Browser-Style Selectable Saved Logins Bar (never covered by WebView2!) */}
+      <div className="px-3 py-1.5 bg-slate-900/90 border-b border-vault-border flex items-center gap-2 text-[11px] overflow-x-auto shrink-0">
+        {siteCreds.length > 0 ? (
+          <>
+            <span className="flex items-center gap-1 text-emerald-300 font-medium shrink-0">
+              <Sparkles className="w-3.5 h-3.5" /> Click to fill login:
+            </span>
+            {siteCreds.map((c) => (
+              <button
+                key={c.id}
+                onClick={() => void fillDirectly(c)}
+                title={`Click to write username "${c.username}" and password into this page`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 transition shrink-0"
+              >
+                <User className="w-3 h-3" />
+                <span className="font-semibold">{c.username}</span>
+                {c.label && c.label !== c.origin && c.label !== extractHost(c.origin) && (
+                  <span className="text-emerald-400/80">({c.label})</span>
+                )}
+                {c.has_password && <span className="text-slate-400 font-mono">••••</span>}
+              </button>
+            ))}
+            <button
+              onClick={() => toggleCredsModal(true)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-vault-border text-slate-300 hover:bg-vault-surface shrink-0 ml-auto"
+            >
+              <Plus className="w-3 h-3" /> Manage
+            </button>
+          </>
+        ) : (
+          <>
+            <span className="flex items-center gap-1.5 text-slate-400 shrink-0">
+              <Cookie className="w-3.5 h-3.5 text-sky-400" />
+              Cookies & sessions stay saved automatically.
+            </span>
+            <span className="hidden md:flex items-center gap-1 text-slate-500 shrink-0">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              Save a username & password for quick 1-click autofill:
+            </span>
+            <button
+              onClick={() => toggleCredsModal(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 shrink-0 ml-auto"
+            >
+              <Plus className="w-3 h-3" /> Save Login for {extractHost(currentOrigin) || "this site"}
+            </button>
+          </>
+        )}
       </div>
 
+      {/* Native Child WebView2 Viewport */}
       <div ref={viewportRef} className="flex-1 relative bg-slate-950">
         {(overlayOpen || credsOpen) && (
           <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-500">
@@ -307,7 +414,8 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
             <div className="p-4 space-y-4 max-h-[75vh] overflow-auto">
               <form onSubmit={saveLogin} className="bg-vault-bg border border-vault-border rounded-xl p-3 space-y-2.5">
                 <div className="font-semibold text-slate-200 flex items-center gap-1.5">
-                  <Plus className="w-3.5 h-3.5 text-sky-400" /> Save Login for{" "}
+                  <Plus className="w-3.5 h-3.5 text-sky-400" />
+                  {editingId ? "Update Login for" : "Save Login for"}{" "}
                   <span className="font-mono text-sky-400 truncate">{currentOrigin}</span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -322,7 +430,7 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
                     type="password"
                     value={newPass}
                     onChange={(e) => setNewPass(e.target.value)}
-                    placeholder="Password (encrypted)"
+                    placeholder={editingId ? "New password (leave blank to keep)" : "Password (encrypted)"}
                     className="bg-vault-panel border border-vault-border rounded px-2.5 py-1.5 outline-none"
                   />
                 </div>
@@ -333,15 +441,29 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
                     placeholder="Label (optional, e.g. Firewall Admin)"
                     className="flex-1 bg-vault-panel border border-vault-border rounded px-2.5 py-1.5 outline-none"
                   />
+                  {editingId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(null);
+                        setNewUser("");
+                        setNewPass("");
+                        setNewLabel("");
+                      }}
+                      className="px-3 py-1.5 rounded border border-vault-border text-slate-300 hover:bg-vault-surface"
+                    >
+                      Cancel
+                    </button>
+                  )}
                   <button type="submit" className="px-3.5 py-1.5 rounded bg-sky-500 text-slate-950 font-semibold">
-                    Save Login
+                    {editingId ? "Update" : "Save Login"}
                   </button>
                 </div>
               </form>
 
               <div className="flex items-center justify-between">
                 <span className="text-slate-400 font-medium">
-                  {showAllCreds ? "All saved logins" : `Matching ${currentOrigin}`} ({matchingCreds.length})
+                  {showAllCreds ? "All saved logins" : `Matching ${extractHost(currentOrigin)}`} ({displayedCreds.length})
                 </span>
                 <label className="inline-flex items-center gap-1.5 text-slate-400 cursor-pointer">
                   <input
@@ -355,19 +477,32 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
               </div>
 
               <div className="space-y-2">
-                {matchingCreds.map((c) => (
+                {displayedCreds.map((c) => (
                   <div key={c.id} className="bg-vault-bg border border-vault-border rounded-lg p-3 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="font-semibold text-slate-100 truncate">{c.label}</div>
-                      <div className="font-mono text-[11px] text-sky-400 truncate">{c.username}</div>
+                      <div className="font-mono text-[11px] text-sky-400 truncate">
+                        {c.username} {c.has_password && <span className="text-slate-500">• ••••••••</span>}
+                      </div>
                       <div className="font-mono text-[10px] text-slate-500 truncate">{c.origin}</div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
-                        onClick={() => void autofill(c)}
+                        onClick={() => void autofillFromModal(c)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-emerald-500 text-slate-950 font-semibold"
                       >
-                        <Sparkles className="w-3 h-3" /> Auto-Fill
+                        <Sparkles className="w-3 h-3" /> Fill
+                      </button>
+                      <button
+                        onClick={() => {
+                          setEditingId(c.id);
+                          setNewUser(c.username);
+                          setNewLabel(c.label);
+                          setNewPass("");
+                        }}
+                        className="px-2 py-1.5 rounded border border-vault-border hover:bg-vault-surface text-slate-300"
+                      >
+                        Edit
                       </button>
                       {c.has_password && (
                         <button
@@ -388,9 +523,9 @@ export function BrowserPane({ tab, active }: BrowserPaneProps) {
                     </div>
                   </div>
                 ))}
-                {matchingCreds.length === 0 && (
+                {displayedCreds.length === 0 && (
                   <div className="text-center text-slate-500 py-4">
-                    No saved logins for this site yet.
+                    No saved logins for this site yet. Add one above and it will appear in the 1-click bar above the browser.
                   </div>
                 )}
               </div>

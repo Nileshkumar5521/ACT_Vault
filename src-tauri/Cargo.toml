@@ -1,6 +1,6 @@
 [package]
 name = "act-vault"
-version = "0.7.2"
+version = "0.7.3"
 description = "ACT Vault — Secure cross-platform terminal, SFTP, SSH tunnel, macro, browser, and network toolkit"
 authors = ["ACT Vault"]
 edition = "2021"

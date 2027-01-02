@@ -92,6 +92,11 @@ export default function App() {
     setMultiExecOpen,
     recordingMacro,
     replayMacro,
+    stopMacro,
+    togglePauseMacro,
+    macroRunState,
+    macroPrompt,
+    resolveMacroPrompt,
     updateInfo,
     setUpdateInfo,
     setOverlayOpen,
@@ -103,6 +108,7 @@ export default function App() {
 
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [promptValue, setPromptValue] = useState("");
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [draggingSessionId, setDraggingSessionId] = useState<string | null>(null);
   const [dropFolderTarget, setDropFolderTarget] = useState<string | "root" | null>(null);
@@ -202,9 +208,10 @@ export default function App() {
         serialModalOpen ||
         fileEditorOpen ||
         deleteTarget !== null ||
-        updateModalOpen
+        updateModalOpen ||
+        macroPrompt !== null
     );
-  }, [sessionModalOpen, serialModalOpen, fileEditorOpen, deleteTarget, updateModalOpen]);
+  }, [sessionModalOpen, serialModalOpen, fileEditorOpen, deleteTarget, updateModalOpen, macroPrompt]);
 
   const handleLock = async () => {
     try {
@@ -421,7 +428,54 @@ export default function App() {
     return (
       <>
         <VaultLockScreen />
-        <ToastStack toasts={toasts} dismiss={dismissToast} />
+        {/* Dynamic Macro Prompt Input Modal */}
+      {macroPrompt && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const val = promptValue;
+              setPromptValue("");
+              resolveMacroPrompt(val);
+            }}
+            className="w-full max-w-sm bg-vault-panel border border-vault-border rounded-xl shadow-2xl p-5 space-y-3 text-xs"
+          >
+            <div className="font-semibold text-sm text-slate-100">
+              {macroPrompt.title}
+            </div>
+            <div className="text-[11px] text-slate-400 font-mono">
+              Variable: {`{{${macroPrompt.varName}}}`}
+            </div>
+            <input
+              autoFocus
+              type={macroPrompt.masked ? "password" : "text"}
+              value={promptValue}
+              onChange={(e) => setPromptValue(e.target.value)}
+              className="w-full bg-vault-bg border border-vault-border focus:border-sky-400 rounded-lg px-3 py-2 font-mono outline-none"
+            />
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setPromptValue("");
+                  resolveMacroPrompt(null);
+                }}
+                className="px-3 py-1.5 rounded-lg border border-vault-border text-slate-300 hover:bg-vault-surface"
+              >
+                Cancel Macro
+              </button>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold"
+              >
+                Continue
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      <ToastStack toasts={toasts} dismiss={dismissToast} />
       </>
     );
   }
@@ -498,6 +552,27 @@ export default function App() {
             >
               <ArrowUpCircle className="w-3.5 h-3.5" /> v{updateInfo.latest_version}
             </button>
+          )}
+          {macroRunState?.running && (
+            <div className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold mr-1">
+              <span className="max-w-[140px] truncate">
+                {macroRunState.currentStep}/{macroRunState.totalSteps} {macroRunState.paused ? "PAUSED" : macroRunState.macroName}
+              </span>
+              <button
+                onClick={togglePauseMacro}
+                title={macroRunState.paused ? "Resume macro" : "Pause macro"}
+                className="px-1 rounded hover:bg-emerald-500/25 text-amber-300"
+              >
+                {macroRunState.paused ? "▶" : "❚❚"}
+              </button>
+              <button
+                onClick={stopMacro}
+                title="Stop running macro"
+                className="px-1 rounded hover:bg-rose-500/30 text-rose-300"
+              >
+                ■
+              </button>
+            </div>
           )}
           {recordingMacro && (
             <span className="flex items-center gap-1 px-2 py-1 rounded-md bg-rose-500/20 text-rose-400 text-[11px] font-semibold animate-pulse mr-1">
@@ -1462,7 +1537,7 @@ export default function App() {
           )}
         </div>
         <div>
-          v0.7.2 • Tabs: {tabs.length} • Sessions: {sessions.length}
+          v0.7.3 • Tabs: {tabs.length} • Sessions: {sessions.length}
         </div>
       </footer>
 
@@ -1624,6 +1699,53 @@ export default function App() {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Dynamic Macro Prompt Input Modal */}
+      {macroPrompt && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const val = promptValue;
+              setPromptValue("");
+              resolveMacroPrompt(val);
+            }}
+            className="w-full max-w-sm bg-vault-panel border border-vault-border rounded-xl shadow-2xl p-5 space-y-3 text-xs"
+          >
+            <div className="font-semibold text-sm text-slate-100">
+              {macroPrompt.title}
+            </div>
+            <div className="text-[11px] text-slate-400 font-mono">
+              Variable: {`{{${macroPrompt.varName}}}`}
+            </div>
+            <input
+              autoFocus
+              type={macroPrompt.masked ? "password" : "text"}
+              value={promptValue}
+              onChange={(e) => setPromptValue(e.target.value)}
+              className="w-full bg-vault-bg border border-vault-border focus:border-sky-400 rounded-lg px-3 py-2 font-mono outline-none"
+            />
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setPromptValue("");
+                  resolveMacroPrompt(null);
+                }}
+                className="px-3 py-1.5 rounded-lg border border-vault-border text-slate-300 hover:bg-vault-surface"
+              >
+                Cancel Macro
+              </button>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold"
+              >
+                Continue
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

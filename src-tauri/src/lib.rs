@@ -83,6 +83,7 @@ pub fn run() {
             commands::upsert_macro,
             commands::delete_macro,
             commands::wait_for_terminal_text,
+            commands::clear_terminal_output_buf,
             commands::start_transcript,
             commands::stop_transcript,
             // Bookmarks & Live Tunnels
@@ -165,6 +166,7 @@ pub fn run() {
             commands::browser_set_visible,
             commands::browser_hide_all,
             commands::browser_navigate,
+            commands::browser_get_url,
             commands::browser_action,
             commands::browser_set_zoom,
             commands::list_browser_creds,

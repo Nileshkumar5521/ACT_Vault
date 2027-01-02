@@ -309,15 +309,24 @@ pub async fn wait_for_terminal_text(
     needle: String,
     timeout_ms: u64,
 ) -> AppResult<bool> {
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(200, 60_000));
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(100, 120_000));
     while Instant::now() < deadline {
         if state.sessions.output_contains(&tab_id, &needle) {
             state.sessions.clear_output_buf(&tab_id);
             return Ok(true);
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
     }
     Ok(false)
+}
+
+#[tauri::command]
+pub async fn clear_terminal_output_buf(
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> AppResult<()> {
+    state.sessions.clear_output_buf(&tab_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1084,6 +1093,11 @@ pub async fn browser_navigate(
     url: String,
 ) -> AppResult<String> {
     browser::navigate(&app, &tab_id, &url)
+}
+
+#[tauri::command]
+pub async fn browser_get_url(app: AppHandle, tab_id: String) -> AppResult<Option<String>> {
+    browser::get_url(&app, &tab_id)
 }
 
 #[tauri::command]

@@ -177,9 +177,36 @@ pub struct SnippetInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MacroStep {
-    pub kind: String, // "send" | "wait_ms" | "wait_for_text"
+    pub kind: String, // "send" | "key" | "hold" | "wait_ms" | "wait_random" | "wait_for_text" | "expect_branch" | "rerun" | "prompt_input" | "set_var" | "clear_buffer" | "comment"
     pub value: String,
+    #[serde(default)]
     pub masked: bool,
+    #[serde(default)]
+    pub append_enter: Option<bool>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub interval_ms: Option<u64>,
+    #[serde(default)]
+    pub min_ms: Option<u64>,
+    #[serde(default)]
+    pub max_ms: Option<u64>,
+    #[serde(default)]
+    pub repeat_count: Option<u32>,
+    #[serde(default)]
+    pub target_step: Option<u32>,
+    #[serde(default)]
+    pub else_step: Option<u32>,
+    #[serde(default)]
+    pub on_match: Option<String>,
+    #[serde(default)]
+    pub on_timeout: Option<String>,
+    #[serde(default)]
+    pub var_name: Option<String>,
+    #[serde(default)]
+    pub branch_value: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

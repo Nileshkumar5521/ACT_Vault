@@ -112,10 +112,49 @@ export interface SnippetInput {
   description: string;
 }
 
+export type MacroStepKind =
+  | "send"
+  | "key"
+  | "hold"
+  | "wait_ms"
+  | "wait_random"
+  | "wait_for_text"
+  | "expect_branch"
+  | "rerun"
+  | "prompt_input"
+  | "set_var"
+  | "clear_buffer"
+  | "comment";
+
 export interface MacroStep {
-  kind: "send" | "wait_ms" | "wait_for_text";
+  kind: MacroStepKind;
   value: string;
   masked: boolean;
+  append_enter?: boolean;
+  timeout_ms?: number;
+  duration_ms?: number;
+  interval_ms?: number;
+  min_ms?: number;
+  max_ms?: number;
+  repeat_count?: number;
+  target_step?: number;
+  else_step?: number;
+  on_match?: string;
+  on_timeout?: string;
+  var_name?: string;
+  branch_value?: string;
+}
+
+export interface MacroRunState {
+  macroId: string;
+  macroName: string;
+  running: boolean;
+  paused: boolean;
+  currentStep: number;
+  totalSteps: number;
+  currentLoop: number;
+  totalLoops: number; // 0 = infinite
+  statusText: string;
 }
 
 export interface MacroItem {

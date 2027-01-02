@@ -112,6 +112,8 @@ export const api = {
   deleteMacro: (id: string) => invoke<void>("delete_macro", { id }),
   waitForTerminalText: (tabId: string, needle: string, timeoutMs: number) =>
     invoke<boolean>("wait_for_terminal_text", { tabId, needle, timeoutMs }),
+  clearTerminalOutputBuf: (tabId: string) =>
+    invoke<void>("clear_terminal_output_buf", { tabId }),
   startTranscript: (
     tabId: string,
     path: string,
@@ -361,6 +363,8 @@ export const api = {
   browserHideAll: () => invoke<void>("browser_hide_all"),
   browserNavigate: (tabId: string, url: string) =>
     invoke<string>("browser_navigate", { tabId, url }),
+  browserGetUrl: (tabId: string) =>
+    invoke<string | null>("browser_get_url", { tabId }),
   browserAction: (tabId: string, action: "back" | "forward" | "reload" | "stop") =>
     invoke<void>("browser_action", { tabId, action }),
   browserSetZoom: (tabId: string, scaleFactor: number) =>
